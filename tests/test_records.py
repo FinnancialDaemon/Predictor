@@ -1,0 +1,65 @@
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from fake_remote import HUB_TOKEN, SCR_TOKEN, hub_server, idea, outcome, screener_server, thesis
+from predictor.clients import HubClient, ScreenerClient
+from predictor.holdout import Seal
+from predictor.records import build_records
+
+
+@pytest.fixture
+def world(tmp_path):
+    def tok(n, v):
+        p = tmp_path / n
+        p.write_text(v)
+        p.chmod(0o600)
+        return p
+    ts = [thesis(1, "AAA", "2026-01-05"), thesis(2, "BBB", "2026-01-06"), thesis(3, "AAA", "2026-01-07"), thesis(4, "AAA", "2026-02-02"),
+          {**thesis(5, "CCC", "2026-01-08"), "published": False, "state": "filed"}, thesis(6, "DDD", "2026-01-09")]
+    outs = {"t0001": outcome("t0001", 1.25), "t0002": outcome("t0002", -0.5), "t0003": outcome("t0003", None, status="open"),
+            "t0004": outcome("t0004", 0.5), "t0005": outcome("t0005", 1.0), "t0006": None}
+    ideas = [idea(1, "AAA", "2026-01-02", 10.5), idea(2, "AAA", "2026-01-06", 11.5), idea(3, "BBB", "2026-01-07", 20.0),
+             idea(4, "AAA", "2026-03-01", 99.0)]
+    h, s = hub_server(ts, outs), screener_server(ideas)
+    yield (HubClient(h.url, tok("h", HUB_TOKEN), timeout_s=5), ScreenerClient(s.url, tok("s", SCR_TOKEN), timeout_s=5)), h
+    h.close(), s.close()
+
+
+def test_only_published_closed_filled_outcomes_become_records(world):
+    (hub, scr), _ = world
+    r = build_records(hub, scr)
+    assert [x.thesis_id for x in r.records] == ["t0001", "t0002", "t0004"]
+    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "records": 3}
+
+
+def test_labels_are_decimal(world):
+    (hub, scr), _ = world
+    x = build_records(hub, scr).records[0]
+    assert x.excess_pct == Decimal("1.25") and isinstance(x.excess_pct, Decimal)
+    assert isinstance(x.realized_return_pct, Decimal) and x.plan_date == date(2026, 1, 5)
+
+
+def test_features_are_point_in_time(world):
+    (hub, scr), _ = world
+    recs = {x.thesis_id: x for x in build_records(hub, scr).records}
+    assert recs["t0001"].features["idea_id"] == "i_0000000000000001"       # not the 01-06 idea (after plan_date 01-05)
+    assert recs["t0001"].features["reference_price"] == Decimal("10.5")
+    assert recs["t0002"].features is None                                  # the BBB idea is dated the day after the thesis
+    assert recs["t0004"].features["idea_id"] == "i_0000000000000002"       # not the March idea
+    for x in recs.values():
+        if x.features:
+            assert date.fromisoformat(x.features["as_of"]) <= x.plan_date
+
+
+def test_seal_keeps_sealed_theses_out(world):
+    (hub, scr), _ = world
+    r = build_records(hub, scr, seal=Seal(date(2026, 2, 1), date(2026, 3, 31)))
+    assert [x.thesis_id for x in r.records] == ["t0001", "t0002"] and r.counts["sealed"] == 1
+
+
+def test_reads_are_get_only(world):
+    (hub, scr), h = world
+    build_records(hub, scr)
+    assert {q[0] for q in h.requests} == {"GET"}

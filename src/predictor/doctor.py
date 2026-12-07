@@ -1,0 +1,103 @@
+"""`predictor doctor`: read-only checks, one line each: `ok`, `warn`, `FAIL` or `not checked`.
+
+Nothing is written, no DSN, token or path is printed (only setting names and fixed words). The remotes are probed only through the
+routes the Blueprint gives the Predictor (IF-S31 `/v1/theses`, IF-S32 `/v1/runs`), which also proves the token works.
+Exit code: 0 when nothing failed (warnings and unchecked items allowed); 3 when the database or a remote cannot be reached;
+otherwise 1 when a check failed.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import config, schema, settings
+from .errors import (EXIT_FAILED, EXIT_OK, EXIT_UNAVAILABLE, DatabaseError, RemoteConfigError, RemoteError)
+
+STATE_WORD = {"missing": "missing", "bad_mode": "mode is not 600", "not_file": "not a regular file"}
+
+
+def doctor(instance, store_factory, client_factory, out) -> int:
+    failed, down = False, False
+
+    def say(name, level, detail=""):
+        nonlocal failed
+        failed = failed or level == "FAIL"
+        out(f"{name:16}: {level}" + (f" ({detail})" if detail else ""))
+
+    try:
+        store = store_factory(instance, create=False)
+        store.ping()
+    except Exception:                       # never driver text: it can hold a DSN
+        say("database", "FAIL", "unreachable")
+        return EXIT_UNAVAILABLE
+    try:
+        say("database", "ok", "reachable")
+        have: dict = {}
+        try:
+            have = store.get_settings()
+        except DatabaseError:
+            say("settings", "FAIL", "unreadable")
+        try:
+            v = store.schema_version()
+            if v is None:
+                say("schema", "FAIL", "not created (the first job or `predictor serve` creates it)")
+            elif v < schema.SCHEMA_VERSION:
+                say("schema", "FAIL", f"version {v}, expected {schema.SCHEMA_VERSION}")
+            else:
+                say("schema", "ok", f"version {v}")
+        except Exception:
+            say("schema", "FAIL", "unreadable")
+
+        unset = [k for k in settings.REQUIRED_FOR_TRAIN if k not in have]
+        say("settings", "warn" if unset else "ok", ("unset: " + ", ".join(unset) + "; train and score refuse until the owner sets them")
+            if unset else "every setting train and score need is set")
+
+        bad = []
+        for key in settings.FILE_KEYS:
+            if key in have:
+                s = config.secret_file_state(Path(have[key]))
+                if s != "ok":
+                    bad.append(f"{key}: {STATE_WORD[s]}")
+        named = [k for k in settings.FILE_KEYS if k in have]
+        if bad:
+            say("token files", "FAIL", "; ".join(bad))
+        elif named:
+            say("token files", "ok", ", ".join(named) + " mode 600")
+        else:
+            say("token files", "not checked", "no token file setting is set")
+
+        have_remote = have if all(k in have for k in ("hub.url", "hub.token_file", "screener.url", "screener.token_file", settings.HTTP_TIMEOUT_KEY)) else None
+        hub = scr = None
+        if have_remote is not None and not bad:
+            try:
+                hub, scr = client_factory(instance, have)
+            except RemoteConfigError as e:
+                say("clients", "FAIL", e.reason)
+        for label, client, probe, keys in (("registrar-hub", hub, lambda c: next(iter(c.theses()), None), ("hub.url", "hub.token_file")),
+                                           ("screener", scr, lambda c: c.runs(limit=1), ("screener.url", "screener.token_file"))):
+            if client is None:
+                miss = [k for k in keys + (settings.HTTP_TIMEOUT_KEY,) if k not in have]
+                say(label, "not checked", ("settings unset: " + ", ".join(miss)) if miss else "token file or client not usable")
+                continue
+            try:
+                client.retries = 0
+                probe(client)
+                say(label, "ok", "answers with the token")
+            except RemoteConfigError as e:
+                say(label, "FAIL", e.reason)
+            except RemoteError as e:
+                if e.dependency:
+                    down = True
+                    say(label, "FAIL", "unreachable or unavailable")
+                else:
+                    say(label, "FAIL", e.reason)
+
+        try:
+            m = store.latest_model()
+            say("model", "ok" if m else "not checked", f"{m['version']}, sample_size {m['sample_size']}" if m else "none trained yet")
+        except Exception:
+            say("model", "not checked", "table missing")
+    finally:
+        store.close()
+    if down:
+        return EXIT_UNAVAILABLE
+    return EXIT_FAILED if failed else EXIT_OK

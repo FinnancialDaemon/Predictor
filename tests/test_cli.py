@@ -1,0 +1,154 @@
+import stat
+from contextlib import nullcontext
+
+import pytest
+
+from jobfix import World
+from predictor import cli, errors
+from predictor.clients import HubClient, ScreenerClient
+
+
+class H:
+    def __init__(self, tmp, **kw):
+        self.w, self.out, self.tmp = World(tmp, **kw), [], tmp
+        self.w.store.close = lambda: None
+        self.locks = []
+
+    def run(self, *argv, clients=True):
+        def locker(inst, kind):
+            self.locks.append(kind)
+            return nullcontext()
+        return cli.main(["--home", str(self.tmp / "home"), *argv], self.out.append, clock=self.w.clock,
+                        store_factory=lambda inst, create: self.w.store,
+                        client_factory=(lambda inst, have: self.w.clients()) if clients else None, locker=locker)
+
+    @property
+    def text(self):
+        return "\n".join(self.out)
+
+
+@pytest.fixture
+def h(tmp_path):
+    h = H(tmp_path)
+    yield h
+    h.w.close()
+
+
+def test_train_unset_min_sample_exits_4_and_names_it(h):
+    h.w.configure(min_sample_size=None)
+    assert h.run("train") == 4
+    assert "min_sample_size" in h.text and "not set" in h.text and h.w.store.models() == []
+
+
+def test_train_below_minimum_exits_4(h):
+    h.w.configure(min_sample_size="1000")
+    assert h.run("train") == 4 and "min_sample_size is 1000" in h.text
+
+
+def test_train_then_score_then_status(h):
+    h.w.configure()
+    assert h.run("train") == 0 and "model base_rate-" in h.text
+    assert h.run("score") == 0 and "scored 26" in " ".join(h.out)
+    assert h.locks == ["train", "score"]
+    h.out.clear()
+    assert h.run("status") == 0 and "base_rate-" in h.text and "sample 20" in h.text.replace("sample_size ", "sample ")
+
+
+def test_score_without_model_exits_4(h):
+    h.w.configure()
+    assert h.run("score") == 4 and "predictor train" in h.text
+
+
+def test_score_unset_min_sample_exits_4(h):
+    h.w.configure(min_sample_size=None)
+    assert h.run("score") == 4 and "min_sample_size" in h.text
+
+
+def test_dependency_down_exits_3(h):
+    h.w.configure()
+    h.w.hub.close()
+    def clients():
+        hub, scr = h.w.clients()
+        hub.retries = 0
+        return hub, scr
+    out = cli.main(["--home", str(h.tmp / "home"), "train"], h.out.append, clock=h.w.clock, store_factory=lambda i, create=False: h.w.store,
+                   client_factory=lambda i, have: clients(), locker=lambda i, k: nullcontext())
+    assert out == 3
+
+
+def test_json_never_shows_a_token(h):
+    h.w.configure()
+    h.run("train")
+    from fake_remote import HUB_TOKEN, SCR_TOKEN
+    assert HUB_TOKEN not in h.text and SCR_TOKEN not in h.text
+
+
+def test_usage_errors_exit_2(h):
+    assert h.run("nonsense") == 2
+    assert h.run() == 2
+
+
+def test_token_create_requires_ttl_and_never_prints_it_twice(h):
+    assert h.run("token", "create", "alice.predictor") == 1 and "ttl" in h.text
+    h.out.clear()
+    assert h.run("token", "create", "alice.predictor", "--ttl", "30d") == 0
+    assert h.out[0].startswith("pd_") and "only time" in h.out[1]
+    h.out.clear()
+    assert h.run("tokens", "list") == 0 and "alice.predictor" in h.text and "scopes=read" in h.text
+
+
+def test_token_file_is_mode_600_and_not_shown(h):
+    f = h.tmp / "sec" / "a.token"
+    assert h.run("token", "create", "bob.predictor", "--ttl", "7d", "--file", str(f)) == 0
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600 and f.read_text().startswith("pd_")
+    assert f.read_text().strip() not in h.text
+    assert h.run("token", "create", "bob2.predictor", "--ttl", "7d", "--file", str(f)) == 1       # never overwrites
+
+
+def test_token_revoke_rotate_audit_and_limits(h):
+    assert h.run("token", "create", "a", "--ttl", "5d") == 0
+    assert h.run("token", "create", "b", "--ttl", "91d") == 1
+    assert h.run("token", "rotate", "a", "--grace", "2d") == 1
+    assert h.run("token", "rotate", "a", "--grace", "1h") == 0
+    assert h.run("token", "revoke", "a") == 0 and h.run("token", "revoke", "a") == 1
+    h.out.clear()
+    assert h.run("token", "audit") == 0 and "create" in h.text and "revoke" in h.text
+    assert "scopes" not in h.text
+
+
+def test_token_has_no_scope_option(h):
+    assert h.run("token", "create", "a", "--ttl", "5d", "--scopes", "read") == 2
+
+
+def test_doctor_unset_settings_are_warnings_that_name_them(h):
+    h.w.configure(**{"hub.token_file": None, "min_sample_size": None})
+    assert h.run("doctor") == 0
+    assert "unset" in h.text and "hub.token_file" in h.text and "min_sample_size" in h.text
+    assert "registrar-hub" in h.text and "not checked" in h.text
+
+
+def test_doctor_all_ok(h):
+    h.w.configure()
+    assert h.run("doctor") == 0 and "FAIL" not in h.text and "registrar-hub   : ok" in h.text and "screener        : ok" in h.text
+
+
+def test_doctor_bad_token_file_mode_fails(h):
+    h.w.configure()
+    h.w.hub_tok.chmod(0o644)
+    assert h.run("doctor") == 1 and "FAIL" in h.text and "mode is not 600" in h.text
+
+
+def test_doctor_remote_down_exits_3(h):
+    h.w.configure()
+    h.w.scr.close()
+    assert h.run("doctor") == 3 and "unreachable" in h.text
+
+
+def test_doctor_database_down_exits_3(h):
+    h.w.store.down = True
+    assert h.run("doctor") == 3 and "database" in h.text
+
+
+def test_no_command_can_set_a_setting_yet(h):
+    """predictor.md does not specify a settings command (R13 question): none exists."""
+    assert h.run("config", "set", "min_sample_size", "5") == 2 and h.run("settings", "set", "min_sample_size", "5") == 2

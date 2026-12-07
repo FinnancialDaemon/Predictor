@@ -1,0 +1,40 @@
+# One `predictor train` job. Started by finndaemon-predictor-train.timer (or the S7 Scheduler after `registrar-hub track`), or by hand.
+# Exit codes: 0 done, 1 failure, 2 usage, 3 lock held or a dependency is down (retry; not a failure here),
+# 4 an owner setting is unset or the record is below min_sample_size (nothing was done; the owner's decision).
+[Unit]
+Description=FinnancialDaemon Predictor job: train
+After=network-online.target postgresql.service finndaemon-registrar-hub.service finndaemon-screener.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+Environment=FINNDAEMON_HOME=@FINNDAEMON_HOME@
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@CODE_DIR@/Predictor/.venv/bin/predictor --home @FINNDAEMON_HOME@/predictor train
+SuccessExitStatus=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=finndaemon-predictor-train
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=@FINNDAEMON_HOME@
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+UMask=0077
+IPAddressDeny=any
+IPAddressAllow=localhost
