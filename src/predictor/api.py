@@ -11,8 +11,7 @@ route is tested without a socket. Rules no route bypasses: every response has th
 405); the token's scope is checked before the handler; every authenticated call is audited as endpoint template + status.
 The owner's minimum: while `min_sample_size` is unset every figure route refuses with 503 `not_configured` naming it, and a score or
 an evaluation whose sample is below it is not served (`status: below_minimum`, `score: null`).
-The owner's optional settings `rate_limit_per_min` (per token) and `lockout_failures` + `lockout_seconds` (failed tokens per address and
-token prefix) are read per request; unset means no limit and no lockout (memory only, nothing is written).
+The owner's optional settings `rate_limit_per_min` (per token) and `lockout_failures` + `lockout_seconds` (failed tokens per address) are read per request; unset means no limit and no lockout (memory only, nothing is written).
 """
 from __future__ import annotations
 
@@ -144,40 +143,77 @@ def _after(query) -> int:
     return int(raw)
 
 
-class _Window:
-    """Events per key inside a sliding window, on the injected clock."""
+class _Rate:
+    """Requests per key inside a sliding window, on the injected clock. A refused request is not recorded (it costs no quota)."""
 
     def __init__(self, clock):
         self.clock = clock
-        self._hits: dict = defaultdict(deque)
+        self._hits: dict = {}
         self._lock = threading.Lock()
 
-    def _trim(self, key, seconds):
+    def _sweep(self, seconds):
         edge = self.clock.now() - timedelta(seconds=seconds)
-        hits = self._hits[key]
-        while hits and hits[0] <= edge:
-            hits.popleft()
-        return hits
+        for k in [k for k, d in self._hits.items() if not d or d[-1] <= edge]:
+            del self._hits[k]
 
-    def count(self, key, seconds) -> int:
+    def allow(self, key, limit, seconds) -> bool:
         with self._lock:
-            n = len(self._trim(key, seconds))
-            if not n:
-                self._hits.pop(key, None)
-            return n
+            now = self.clock.now()
+            self._sweep(seconds)                    # keys of idle tokens are released, so the table stays as small as the live set
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] <= now - timedelta(seconds=seconds):
+                hits.popleft()
+            if len(hits) >= limit:
+                return False
+            hits.append(now)
+            return True
 
-    def add(self, key, seconds) -> int:
+    def size(self) -> int:
         with self._lock:
-            hits = self._trim(key, seconds)
-            hits.append(self.clock.now())
-            return len(hits)
+            return len(self._hits)
+
+
+class _Lockout:
+    """Failures per address inside `seconds`; reaching `failures` locks the address until `seconds` after that moment."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self._state: dict = {}                      # key -> [deque of failure times, locked_until | None]
+        self._lock = threading.Lock()
+
+    def _sweep(self, seconds):
+        now = self.clock.now()
+        edge = now - timedelta(seconds=seconds)
+        for k in [k for k, (d, until) in self._state.items() if (until is None or until <= now) and (not d or d[-1] <= edge)]:
+            del self._state[k]
+
+    def locked(self, key) -> bool:
+        with self._lock:
+            st = self._state.get(key)
+            return bool(st and st[1] is not None and st[1] > self.clock.now())
+
+    def fail(self, key, failures, seconds) -> None:
+        with self._lock:
+            now = self.clock.now()
+            self._sweep(seconds)
+            st = self._state.setdefault(key, [deque(), None])
+            st[0].append(now)
+            while st[0] and st[0][0] <= now - timedelta(seconds=seconds):
+                st[0].popleft()
+            if len(st[0]) >= failures:
+                st[0].clear()
+                st[1] = now + timedelta(seconds=seconds)
+
+    def size(self) -> int:
+        with self._lock:
+            return len(self._state)
 
 
 class PredictorApp:
     def __init__(self, ctx: ApiContext):
         self.ctx = ctx
-        self._rate = _Window(ctx.clock)
-        self._failures = _Window(ctx.clock)
+        self._rate = _Rate(ctx.clock)
+        self._failures = _Lockout(ctx.clock)
 
     @staticmethod
     def route_table() -> list[dict]:
@@ -235,13 +271,13 @@ class PredictorApp:
                 _fail(401, "unauthenticated", "a bearer token is required")
             have = session.data.get_settings()
             lock = self._lockout(have)
-            key = f"{client}|{token[:24]}"
-            if lock and self._failures.count(key, lock[1]) >= lock[0]:
-                _fail(429, "too_many_failures", "too many failed attempts with this token; wait")
+            key = client                      # per address: a changed token text must not start a fresh count
+            if lock and self._failures.locked(key):
+                _fail(429, "too_many_failures", "too many failed attempts from this address; wait")
             info = self._verify(session, token, route, key, lock)
             endpoint, status = f"{route.method} {route.template}", 500
             try:
-                if "rate_limit_per_min" in have and self._rate.add(info.id, 60) > int(have["rate_limit_per_min"]):
+                if "rate_limit_per_min" in have and not self._rate.allow(info.id, int(have["rate_limit_per_min"]), 60):
                     _fail(429, "rate_limited", "too many requests for this token; wait a minute")
                 response = self._call(route, params, query, session)
                 status = response.status
@@ -274,8 +310,8 @@ class PredictorApp:
                 if e.token_id:
                     session.tokens.audit_call(e.token_id, f"{route.method} {route.template}", 403)
                 _fail(403, "forbidden", e.reason)
-            if lock and e.reason not in ("token revoked", "token expired"):
-                self._failures.add(key, lock[1])
+            if lock:
+                self._failures.fail(key, lock[0], lock[1])
             _fail(401, "unauthenticated", e.reason)
 
     def _call(self, route, params, query, session) -> Response:

@@ -156,3 +156,23 @@ def test_scores_are_advisory_status_and_never_change_the_hub(w):
     run_train(w)
     run_score(w)
     assert {q[0] for q in w.hub.requests + w.scr.requests} == {"GET"}
+
+
+def test_walkforward_training_uses_only_outcomes_known_by_the_train_end():
+    from predictor.jobs import evaluate_walkforward
+    from predictor.records import Record
+    seal = __import__("predictor.holdout", fromlist=["Seal"]).Seal(date(2030, 1, 1), date(2030, 2, 1))
+
+    def rec(n, anchor, known, excess):
+        return Record(f"t{n}", "AAA", anchor, "closed", Decimal(excess), None, None, known, None)
+    train = [rec(i, date(2026, 1, 1 + i), date(2026, 1, 10 + i), "1") for i in range(5)]
+    late = rec(9, date(2026, 3, 28), date(2026, 4, 20), "-1")            # anchored in the train window, known only in the test window
+    test = [rec(20 + i, date(2026, 4, 5 + i), date(2026, 4, 15 + i), "1") for i in range(5)]
+    ev = evaluate_walkforward(train + [late] + test, date(2026, 1, 1), date(2026, 4, 30), min_sample=1, train_months=3, test_months=1,
+                              step_months=1, seal=seal)
+    w = ev["windows"][0]
+    assert w["n_train"] == 5 and str(w["predicted_hit_rate"]) == "1.000000"
+    unknown = rec(30, date(2026, 2, 1), None, "1")
+    ev = evaluate_walkforward(train + [unknown] + test, date(2026, 1, 1), date(2026, 4, 30), min_sample=1, train_months=3, test_months=1,
+                              step_months=1, seal=seal)
+    assert ev["windows"][0]["n_train"] == 5                              # an unknown outcome date is never trusted

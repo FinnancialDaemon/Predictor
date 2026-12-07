@@ -59,7 +59,7 @@ def doctor(instance, store_factory, client_factory, out) -> int:
         if lk:
             say("lockout", "warn", "no lockout: " + ", ".join(lk) + (" is" if len(lk) == 1 else " are") + " unset (both are needed)")
         else:
-            say("lockout", "ok", f"{have['lockout_failures']} failures lock a token and address for {have['lockout_seconds']} s")
+            say("lockout", "ok", f"{have['lockout_failures']} failures lock an address for {have['lockout_seconds']} s")
 
         bad = []
         for key in settings.FILE_KEYS:

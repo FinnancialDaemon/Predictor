@@ -55,7 +55,7 @@ def evaluate_walkforward(records: list, start: date, end: date, *, min_sample: i
     wins = make_windows(start, end, train_months, test_months, step_months)
     out, oos_n, err_sum = [], 0, Decimal(0)
     for w in wins:
-        tr = [r for r in records if w.train_start <= r.anchor <= w.train_end]
+        tr = [r for r in records if w.train_start <= r.anchor <= w.train_end and r.outcome_as_of is not None and r.outcome_as_of <= w.train_end]
         te = [r for r in records if w.test_start <= r.anchor <= w.test_end]
         low = len(tr) < min_sample or len(te) < min_sample
         row = {"idx": w.idx, "train_start": w.train_start.isoformat(), "train_end": w.train_end.isoformat(),

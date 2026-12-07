@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from psycopg.errors import UndefinedTable
 from psycopg.types.json import Jsonb
 
 
@@ -31,6 +32,12 @@ class PgStore:
 
     # settings -----------------------------------------------------------------------------------------------
     def get_settings(self) -> dict[str, str]:
+        try:
+            return self._settings()
+        except UndefinedTable:                              # a fresh database: nothing is set yet
+            return {}
+
+    def _settings(self) -> dict[str, str]:
         return {k: v for k, v in self.conn.execute("SELECT key, value FROM settings ORDER BY key")}
 
     def set_setting(self, key, value, reason, at, actor="owner") -> None:

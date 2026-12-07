@@ -1,12 +1,13 @@
 """The training record: one row per published thesis whose Registrar-Hub outcome is closed and filled, with the Screener idea
 that was visible on the thesis's plan date (point in time). Read only through the two REST clients (IF-S31, IF-S32).
 
-The anchor day of a thesis is the Hub's `received_at` (UTC date) from the thesis summary when the Hub serves it; only when the field is
-absent does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`)."""
+The anchor day of a thesis is the Hub's `received_at` (the America/New_York session day, as the Hub counts sessions) from the thesis summary when the Hub serves it; only when the field is
+absent (or null) does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from .errors import RemoteMalformed
@@ -42,13 +43,21 @@ def _features(idea: dict | None) -> dict | None:
             "horizon_class": idea.get("horizon_class"), "reference_price": dec(idea.get("reference_price"))}
 
 
+SESSION_ZONE = ZoneInfo("America/New_York")
+
+
 def _anchor(t: dict) -> tuple[date, str]:
-    """(day, source): `received_at` as a UTC date, else the plan date labelled as the fallback."""
-    r = t.get("received_at")
-    if r:
-        dt = datetime.fromisoformat(str(r).replace("Z", "+00:00"))
-        return (dt.astimezone(timezone.utc) if dt.tzinfo else dt).date(), "received_at"
-    return date.fromisoformat(str(t["plan_date"])[:10]), "plan_date_fallback"
+    """(day, source): the session day (New York) of `received_at`, else the plan date labelled as the fallback. A `received_at` that
+    is present but not an ISO timestamp with an offset is malformed (never silently replaced by the plan date)."""
+    if t.get("received_at") is None:
+        return date.fromisoformat(str(t["plan_date"])[:10]), "plan_date_fallback"
+    r = t["received_at"]
+    if not isinstance(r, str):
+        raise ValueError("received_at")
+    dt = datetime.fromisoformat(r.replace("Z", "+00:00"))
+    if dt.tzinfo is None or "T" not in r:
+        raise ValueError("received_at")
+    return dt.astimezone(SESSION_ZONE).date(), "received_at"
 
 
 def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
@@ -62,7 +71,8 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
                 counts["unpublished"] += 1
                 continue
             anchor, source = _anchor(t)
-            if seal is not None and seal.closed and anchor >= seal.start:
+            plan = date.fromisoformat(str(t["plan_date"])[:10])
+            if seal is not None and seal.closed and max(anchor, plan) >= seal.start:
                 counts["sealed"] += 1
                 continue
             o = hub.outcome(t["thesis_id"])
@@ -73,12 +83,16 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
             if o.get("status") != "closed" or excess is None:
                 counts["not_closed"] += 1
                 continue
+            oa = o.get("as_of")
+            known = date.fromisoformat(str(oa)[:10]) if oa else None
+            if seal is not None and seal.closed and known is not None and known >= seal.start:
+                counts["sealed"] += 1               # an outcome first known inside the holdout is holdout information
+                continue
             feats = _features(ideas.asof(t["ticker"], anchor))
             counts["no_feature"] += feats is None
             counts["anchor_fallback"] += source != "received_at"
-            oa = o.get("as_of")
             out.append(Record(t["thesis_id"], t["ticker"], anchor, str(t.get("state")), excess, dec(o.get("realized_return_pct")),
-                              dec(o.get("r_multiple")), date.fromisoformat(str(oa)[:10]) if oa else None, feats, source))
+                              dec(o.get("r_multiple")), known, feats, source))
     except (KeyError, ValueError, TypeError):
         raise RemoteMalformed("a thesis or outcome row does not have the documented shape") from None
     out.sort(key=lambda r: (r.anchor, r.thesis_id))

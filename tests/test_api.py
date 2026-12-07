@@ -215,6 +215,52 @@ def test_lockout_after_failures_for_the_set_seconds(e):
     assert e.get("/v1/models", token="pd_bad").status == 401
 
 
+def test_lockout_cannot_be_dodged_by_changing_the_token_text(e):
+    _limits(e, lockout_failures="3", lockout_seconds="60")
+    assert [e.get("/v1/models", token=f"guess{i:04d}").status for i in range(5)] == [401, 401, 401, 429, 429]
+
+
+def test_lockout_lasts_lockout_seconds_from_the_moment_it_starts(e):
+    _limits(e, lockout_failures="3", lockout_seconds="60")
+    for at in (0, 58, 59):
+        e.clock.set(T0 + timedelta(seconds=at))
+        assert e.get("/v1/models", token="pd_bad").status == 401
+    e.clock.set(T0 + timedelta(seconds=60))                          # the first failure aged out, the lock did not
+    assert e.get("/v1/models", token="pd_bad").status == 429
+    e.clock.set(T0 + timedelta(seconds=118))
+    assert e.get("/v1/models", token="pd_bad").status == 429
+    e.clock.set(T0 + timedelta(seconds=120))
+    assert e.get("/v1/models", token="pd_bad").status == 401
+
+
+def test_revoked_or_expired_token_replays_count_as_failures(e):
+    from predictor.auth import TokenService
+    _limits(e, lockout_failures="2", lockout_seconds="60")
+    svc = TokenService(e.store.token_repo, e.clock)
+    svc.revoke("alice.predictor")
+    assert [e.get("/v1/models").status for _ in range(3)] == [401, 401, 429]
+
+
+def test_rejected_requests_are_not_charged_to_the_rate_limit(e):
+    _limits(e, rate_limit_per_min="1")
+    assert e.get("/v1/models").status == 200
+    e.clock.set(T0 + timedelta(seconds=30))
+    assert e.get("/v1/models").status == 429
+    e.clock.set(T0 + timedelta(seconds=61))
+    assert e.get("/v1/models").status == 200
+
+
+def test_limiter_memory_is_released_when_windows_expire(e):
+    _limits(e, lockout_failures="5", lockout_seconds="60", rate_limit_per_min="5")
+    for i in range(50):
+        e.app.handle("GET", "/v1/models", {"Authorization": f"Bearer guess{i}"}, b"", client=f"10.0.0.{i}")
+    e.get("/v1/models")
+    e.clock.set(T0 + timedelta(seconds=500))
+    e.app.handle("GET", "/v1/models", {"Authorization": "Bearer other"}, b"", client="10.9.9.9")
+    e.get("/v1/models")
+    assert e.app._failures.size() <= 1 and e.app._rate.size() <= 1
+
+
 def test_lockout_needs_both_settings(e):
     _limits(e, lockout_failures="1")
     assert [e.get("/v1/models", token="pd_bad").status for _ in range(3)] == [401, 401, 401]

@@ -98,3 +98,49 @@ def test_a_malformed_received_at_is_a_remote_error(tmp_path):
     from predictor.errors import RemoteMalformed
     with pytest.raises(RemoteMalformed):
         _one(tmp_path, {**thesis(1), "received_at": "yesterday"}, [])
+
+
+def _one_out(tmp_path, th, ideas, as_of, seal=None):
+    def tok(n, v):
+        p = tmp_path / n
+        p.write_text(v)
+        p.chmod(0o600)
+        return p
+    h, s = hub_server([th], {th["thesis_id"]: outcome(th["thesis_id"], 1.0, as_of=as_of)}), screener_server(ideas)
+    try:
+        return build_records(HubClient(h.url, tok("h", HUB_TOKEN), timeout_s=5), ScreenerClient(s.url, tok("s", SCR_TOKEN), timeout_s=5), seal=seal)
+    finally:
+        h.close(), s.close()
+
+
+def test_received_evening_in_new_york_anchors_on_the_session_day_not_the_next_utc_day(tmp_path):
+    th = {**thesis(1, "AAA", "2026-01-09"), "received_at": "2026-01-11T01:00:00Z"}      # 20:00 on Jan 10 in New York
+    r = _one(tmp_path, th, [idea(1, "AAA", "2026-01-09"), idea(2, "AAA", "2026-01-11")])
+    assert r.records[0].anchor == date(2026, 1, 10) and r.records[0].features["idea_id"] == "i_0000000000000001"
+
+
+@pytest.mark.parametrize("bad", ["", 0, False, "yesterday", "2026-01-08T10:00:00", "2026-01-08"])
+def test_received_at_malformed_or_without_offset_is_refused_not_ignored(tmp_path, bad):
+    from predictor.errors import RemoteMalformed
+    with pytest.raises(RemoteMalformed):
+        _one(tmp_path, {**thesis(1), "received_at": bad}, [idea(1)])
+
+
+def test_a_null_received_at_counts_as_absent(tmp_path):
+    r = _one(tmp_path, {**thesis(1, "AAA", "2026-01-05"), "received_at": None}, [idea(1, "AAA", "2026-01-02")])
+    assert r.records[0].anchor_source == "plan_date_fallback"
+
+
+SEAL = Seal(date(2026, 6, 1), date(2026, 6, 30))
+
+
+def test_seal_also_applies_to_the_plan_date_when_received_earlier(tmp_path):
+    th = {**thesis(1, "AAA", "2026-06-02"), "received_at": "2026-05-31T12:00:00Z"}
+    r = _one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-05-31", SEAL)
+    assert r.records == [] and r.counts["sealed"] == 1
+
+
+def test_seal_keeps_out_a_record_whose_outcome_became_known_inside_the_holdout(tmp_path):
+    th = {**thesis(1, "AAA", "2026-05-20"), "received_at": "2026-05-25T12:00:00Z"}
+    assert _one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-06-20", SEAL).counts["sealed"] == 1
+    assert len(_one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-05-30", SEAL).records) == 1

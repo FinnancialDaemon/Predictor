@@ -108,3 +108,8 @@ def test_pg_down_is_a_fixed_error():
     with pytest.raises(DatabaseError) as e:
         pgdb.connect("postgresql://u:secretpw@127.0.0.1:9/none")
     assert "secretpw" not in str(e.value) and str(e.value) == "database_unavailable"
+
+
+def test_pg_settings_of_a_fresh_database_are_empty_not_an_error(pg):
+    from predictor.store import PgStore
+    assert PgStore(pg).get_settings() == {}

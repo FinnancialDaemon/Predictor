@@ -51,7 +51,7 @@ def test_train_then_score_then_status(h):
     assert h.run("score") == 0 and "scored 26" in " ".join(h.out)
     assert h.locks == ["train", "score"]
     h.out.clear()
-    assert h.run("status") == 0 and "base_rate-" in h.text and "sample 20" in h.text.replace("sample_size ", "sample ")
+    assert h.run("status") == 0 and "base_rate-" in h.text and "sample 19" in h.text.replace("sample_size ", "sample ")
 
 
 def test_score_without_model_exits_4(h):
@@ -206,3 +206,31 @@ def test_doctor_says_when_rate_limit_and_lockout_are_unset(h):
     h.w.store.settings.pop("lockout_seconds")
     h.run("doctor")
     assert "no lockout" in h.text and "lockout_seconds" in h.text
+
+
+def test_config_validates_before_the_database_is_opened(h):
+    opened = []
+    orig = h.w.store
+
+    def factory(inst, create):
+        opened.append(create)
+        return orig
+    for args in (("config", "set", "nope", "1"), ("config", "set", "min_sample_size", "0"), ("config", "unset", "nope")):
+        assert cli.main(["--home", str(h.tmp / "home"), *args], h.out.append, clock=h.w.clock, store_factory=factory) == 1
+    assert opened == []
+
+
+def test_config_show_with_the_database_down_exits_3(h):
+    h.w.store.down = True
+    assert h.run("config", "show") == 3
+
+
+def test_holdout_range_cannot_be_inverted(h):
+    assert h.run("config", "set", "holdout.end", "2026-01-01") == 0
+    assert h.run("config", "set", "holdout.start", "2026-12-01") == 1 and "holdout.start" not in h.w.store.settings
+    assert h.run("config", "set", "holdout.start", "2026-01-01") == 0
+
+
+def test_setting_one_lockout_key_says_the_lockout_is_still_off(h):
+    h.w.store.settings.clear()
+    assert h.run("config", "set", "lockout_failures", "3") == 0 and "lockout is inactive until lockout_seconds is set" in h.text

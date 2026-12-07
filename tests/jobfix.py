@@ -30,7 +30,7 @@ class World:
             t = thesis(i + 1, "AAA" if i % 2 else "BBB", day.isoformat())
             ts.append(t)
             if i < n_closed:
-                outs[t["thesis_id"]] = outcome(t["thesis_id"], 1.5 if i % 3 else -1.0)
+                outs[t["thesis_id"]] = outcome(t["thesis_id"], 1.5 if i % 3 else -1.0, as_of=(day + timedelta(days=7)).isoformat())
             else:
                 outs[t["thesis_id"]] = outcome(t["thesis_id"], None, status="open")
             ideas.append(idea(i + 1, t["ticker"], (day - timedelta(days=1)).isoformat(), 100.0 + i))

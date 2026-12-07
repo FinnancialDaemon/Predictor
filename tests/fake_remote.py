@@ -75,8 +75,8 @@ def thesis(n, ticker="AAA", plan_date="2026-01-05"):
             "state": "published", "published": True, "status": "analysis_not_advice", "plan": {}, "risk_reward": "2.0"}
 
 
-def outcome(tid, excess, status="closed", ret=1.5):
-    return {"outcome": {"thesis_id": tid, "as_of": "2026-02-01", "rule_version": "r1", "status": status,
+def outcome(tid, excess, status="closed", ret=1.5, as_of="2026-01-20"):
+    return {"outcome": {"thesis_id": tid, "as_of": as_of, "rule_version": "r1", "status": status,
                         "realized_return_pct": ret, "r_multiple": "0.8", "mfe_pct": "2.0", "mae_pct": "-1.0",
                         "excess_pct": excess, "window": {}}}
 

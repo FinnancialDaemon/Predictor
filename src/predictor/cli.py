@@ -130,17 +130,25 @@ def _file_note(value: str) -> str:
 
 def _config(args, instance, factory, clock, out) -> int:
     cmd = args.config_cmd
+    if cmd == "set":                                    # validate before anything is opened or created
+        value = settings.validate_setting(args.key, args.value)
+    elif cmd == "unset" and args.key not in settings.KEYS:
+        raise ConfigError(f"unknown key {args.key!r}; keys: {', '.join(settings.KEYS)}")
     store = factory(instance, create=cmd != "show")
     try:
         if cmd == "set":
-            value = settings.validate_setting(args.key, args.value)
-            changed = store.get_settings().get(args.key) != value
+            have = store.get_settings()
+            lo, hi = {"holdout.start": (None, "holdout.end"), "holdout.end": ("holdout.start", None)}.get(args.key, (None, None))
+            if lo and lo in have and have[lo] > value or hi and hi in have and value > have[hi]:
+                raise ConfigError(f"{args.key}: the holdout start must not be after its end")
+            changed = have.get(args.key) != value
             if changed:
                 store.set_setting(args.key, value, args.reason, clock.now())
             out(f"{'set' if changed else 'unchanged'}: {args.key} = {value}")
+            pair = {"lockout_failures": "lockout_seconds", "lockout_seconds": "lockout_failures"}.get(args.key)
+            if pair and pair not in have:
+                out(f"note: the lockout is inactive until {pair} is set")
         elif cmd == "unset":
-            if args.key not in settings.KEYS:
-                raise ConfigError(f"unknown key {args.key!r}; keys: {', '.join(settings.KEYS)}")
             changed = args.key in store.get_settings()
             if changed:
                 store.unset_setting(args.key, args.reason, clock.now())
