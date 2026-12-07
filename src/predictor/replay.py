@@ -28,7 +28,7 @@ def summarize(preds: list[dict]) -> dict:
 
 def bundle_of(r) -> dict:
     price = (r.features or {}).get("reference_price")
-    return {"symbol": r.ticker, "as_of": r.plan_date, "mode": "record", "data_quality": "n/a",
+    return {"symbol": r.ticker, "as_of": r.anchor, "mode": "record", "data_quality": "n/a",
             "bars": [{"close": price, "volume": 0}] if price is not None else []}
 
 
@@ -50,8 +50,8 @@ def replay(predictor, params: dict, records: list, start: date, end: date, *, se
     if start > end:
         raise ValueError("bad window")
     preds, counts = [], {"records": 0, "fired": 0, "abstained": 0}
-    for r in sorted(records, key=lambda r: (r.plan_date, r.thesis_id)):
-        if not start <= r.plan_date <= end:
+    for r in sorted(records, key=lambda r: (r.anchor, r.thesis_id)):
+        if not start <= r.anchor <= end:
             continue
         counts["records"] += 1
         out = predictor.predict(bundle_of(r), params)
@@ -60,7 +60,7 @@ def replay(predictor, params: dict, records: list, start: date, end: date, *, se
             continue
         counts["fired"] += 1
         th = out[0]
-        preds.append({"thesis_id": r.thesis_id, "symbol": r.ticker, "event_time": r.plan_date.isoformat(),
+        preds.append({"thesis_id": r.thesis_id, "symbol": r.ticker, "event_time": r.anchor.isoformat(),
                       "predictor_id": th["predictor_id"], "version": th["version"], "params_hash": th["params_hash"],
                       "code_hash": th["code_hash"], "thesis": th, "excess_pct": str(r.excess_pct),
                       "realized_return_pct": None if r.realized_return_pct is None else str(r.realized_return_pct),

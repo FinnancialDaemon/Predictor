@@ -2,7 +2,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -188,3 +188,33 @@ def test_real_socket_roundtrip(e):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _limits(e, **kv):
+    e.store.settings.update(kv)
+
+
+def test_no_rate_limit_or_lockout_while_unset(e):
+    for _ in range(30):
+        assert e.get("/v1/models").status == 200
+    for _ in range(30):
+        assert e.get("/v1/models", token="pd_bad").status == 401
+
+
+def test_rate_limit_per_token_when_set(e):
+    _limits(e, rate_limit_per_min="3")
+    assert [e.get("/v1/models").status for _ in range(4)] == [200, 200, 200, 429]
+    e.clock.set(T0 + timedelta(seconds=61))
+    assert e.get("/v1/models").status == 200
+
+
+def test_lockout_after_failures_for_the_set_seconds(e):
+    _limits(e, lockout_failures="2", lockout_seconds="300")
+    assert [e.get("/v1/models", token="pd_bad").status for _ in range(3)] == [401, 401, 429]
+    e.clock.set(T0 + timedelta(seconds=301))
+    assert e.get("/v1/models", token="pd_bad").status == 401
+
+
+def test_lockout_needs_both_settings(e):
+    _limits(e, lockout_failures="1")
+    assert [e.get("/v1/models", token="pd_bad").status for _ in range(3)] == [401, 401, 401]

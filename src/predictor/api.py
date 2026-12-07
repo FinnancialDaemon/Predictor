@@ -11,15 +11,18 @@ route is tested without a socket. Rules no route bypasses: every response has th
 405); the token's scope is checked before the handler; every authenticated call is audited as endpoint template + status.
 The owner's minimum: while `min_sample_size` is unset every figure route refuses with 503 `not_configured` naming it, and a score or
 an evaluation whose sample is below it is not served (`status: below_minimum`, `score: null`).
-NOT given by the Blueprint and therefore not implemented: a rate limit and a failed-token lockout (QUESTIONS).
+The owner's optional settings `rate_limit_per_min` (per token) and `lockout_failures` + `lockout_seconds` (failed tokens per address and
+token prefix) are read per request; unset means no limit and no lockout (memory only, nothing is written).
 """
 from __future__ import annotations
 
 import ipaddress
 import json
 import re
+import threading
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -141,9 +144,40 @@ def _after(query) -> int:
     return int(raw)
 
 
+class _Window:
+    """Events per key inside a sliding window, on the injected clock."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self._hits: dict = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def _trim(self, key, seconds):
+        edge = self.clock.now() - timedelta(seconds=seconds)
+        hits = self._hits[key]
+        while hits and hits[0] <= edge:
+            hits.popleft()
+        return hits
+
+    def count(self, key, seconds) -> int:
+        with self._lock:
+            n = len(self._trim(key, seconds))
+            if not n:
+                self._hits.pop(key, None)
+            return n
+
+    def add(self, key, seconds) -> int:
+        with self._lock:
+            hits = self._trim(key, seconds)
+            hits.append(self.clock.now())
+            return len(hits)
+
+
 class PredictorApp:
     def __init__(self, ctx: ApiContext):
         self.ctx = ctx
+        self._rate = _Window(ctx.clock)
+        self._failures = _Window(ctx.clock)
 
     @staticmethod
     def route_table() -> list[dict]:
@@ -158,7 +192,7 @@ class PredictorApp:
             route, params = self._match(method, url.path)
             if len(body) > MAX_BODY:
                 _fail(413, "body_too_large", f"bodies are limited to {MAX_BODY} bytes")
-            response = self._run(route, params, query, headers)
+            response = self._run(route, params, query, headers, client)
         except ApiError as e:
             response = Response(e.status, e.body())
             if e.status == 405:
@@ -191,7 +225,7 @@ class PredictorApp:
         _fail(404, "not_found", "no such route")
 
     # ---- authentication, audit ---------------------------------------------------------------------
-    def _run(self, route, params, query, headers) -> Response:
+    def _run(self, route, params, query, headers, client) -> Response:
         session = self.ctx.open_session()
         try:
             if route.scope is None:
@@ -199,9 +233,16 @@ class PredictorApp:
             token = self._bearer(headers)
             if token is None:
                 _fail(401, "unauthenticated", "a bearer token is required")
-            info = self._verify(session, token, route)
+            have = session.data.get_settings()
+            lock = self._lockout(have)
+            key = f"{client}|{token[:24]}"
+            if lock and self._failures.count(key, lock[1]) >= lock[0]:
+                _fail(429, "too_many_failures", "too many failed attempts with this token; wait")
+            info = self._verify(session, token, route, key, lock)
             endpoint, status = f"{route.method} {route.template}", 500
             try:
+                if "rate_limit_per_min" in have and self._rate.add(info.id, 60) > int(have["rate_limit_per_min"]):
+                    _fail(429, "rate_limited", "too many requests for this token; wait a minute")
                 response = self._call(route, params, query, session)
                 status = response.status
                 return response
@@ -219,7 +260,13 @@ class PredictorApp:
         return value.strip() if scheme.lower() == "bearer" and value.strip() else None
 
     @staticmethod
-    def _verify(session, token, route):
+    def _lockout(have):
+        """(failures, seconds) when the owner set both, else None (no lockout)."""
+        if "lockout_failures" in have and "lockout_seconds" in have:
+            return int(have["lockout_failures"]), int(have["lockout_seconds"])
+        return None
+
+    def _verify(self, session, token, route, key, lock):
         try:
             return session.tokens.verify(token, required_scope=route.scope)
         except AuthError as e:
@@ -227,6 +274,8 @@ class PredictorApp:
                 if e.token_id:
                     session.tokens.audit_call(e.token_id, f"{route.method} {route.template}", 403)
                 _fail(403, "forbidden", e.reason)
+            if lock and e.reason not in ("token revoked", "token expired"):
+                self._failures.add(key, lock[1])
             _fail(401, "unauthenticated", e.reason)
 
     def _call(self, route, params, query, session) -> Response:

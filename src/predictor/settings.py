@@ -1,8 +1,8 @@
 """The owner's settings of the Predictor and their validation. NO value has a default: unset means unset (RULES D2).
 
-Which keys exist is a PROPOSAL pending the owner (QUESTION in the build report): predictor.md section 6 names the owner's numbers
-(`min_sample_size`, training cadence, evaluation windows, an acceptance threshold) but not their setting names. The cadence is
-not a setting here (S7 starts the jobs), and no acceptance threshold is implemented (nothing promotes a model by threshold).
+The keys are the list the owner approved on 2026-12-07 (`predictor config set|unset|show`). `rate_limit_per_min`, `lockout_failures`
+and `lockout_seconds` are optional: unset means no rate limit and no lockout (`doctor` says so); the lockout needs both of its keys.
+The training cadence is not a setting (the Server's scheduler starts the jobs) and no acceptance threshold exists.
 """
 from __future__ import annotations
 
@@ -20,8 +20,11 @@ FILE_KEYS = ("hub.token_file", "screener.token_file")
 DATE_KEYS = ("holdout.start", "holdout.end")
 # key -> (low, high) inclusive: mechanical bounds only (a count of at least one; months fit a calendar), not recommendations
 INT_KEYS = {"min_sample_size": (1, 999_999_999), "evaluation.train_months": (1, 1200), "evaluation.test_months": (1, 1200),
-            "evaluation.step_months": (1, 1200), "http.timeout_s": (1, 300)}
-KEYS = ("min_sample_size",) + URL_KEYS + FILE_KEYS + tuple(k for k in INT_KEYS if k != "min_sample_size") + DATE_KEYS
+            "evaluation.step_months": (1, 1200), "http.timeout_s": (1, 300),
+            "rate_limit_per_min": (1, 1_000_000), "lockout_failures": (1, 10_000), "lockout_seconds": (1, 86_400)}
+OPTIONAL_KEYS = ("rate_limit_per_min", "lockout_failures", "lockout_seconds")      # unset = off
+KEYS = ("min_sample_size",) + URL_KEYS + FILE_KEYS + tuple(k for k in INT_KEYS if k != "min_sample_size" and k not in OPTIONAL_KEYS) + DATE_KEYS \
+       + OPTIONAL_KEYS
 REQUIRED_FOR_SERVE = ("min_sample_size",)
 REQUIRED_FOR_TRAIN = ("min_sample_size", "hub.url", "hub.token_file", "screener.url", "screener.token_file", "evaluation.train_months",
                       "evaluation.test_months", "evaluation.step_months", "holdout.start", "holdout.end", "http.timeout_s")

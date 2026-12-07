@@ -55,8 +55,8 @@ def evaluate_walkforward(records: list, start: date, end: date, *, min_sample: i
     wins = make_windows(start, end, train_months, test_months, step_months)
     out, oos_n, err_sum = [], 0, Decimal(0)
     for w in wins:
-        tr = [r for r in records if w.train_start <= r.plan_date <= w.train_end]
-        te = [r for r in records if w.test_start <= r.plan_date <= w.test_end]
+        tr = [r for r in records if w.train_start <= r.anchor <= w.train_end]
+        te = [r for r in records if w.test_start <= r.anchor <= w.test_end]
         low = len(tr) < min_sample or len(te) < min_sample
         row = {"idx": w.idx, "train_start": w.train_start.isoformat(), "train_end": w.train_end.isoformat(),
                "test_start": w.test_start.isoformat(), "test_end": w.test_end.isoformat(), "n_train": len(tr), "n_test": len(te),
@@ -91,7 +91,7 @@ def train(store, hub, screener, clock) -> TrainResult:
     if len(records) < min_sample:
         raise BelowMinimum(len(records), min_sample)
     hits = sum(map(hit, records))
-    frm, thr = records[0].plan_date, records[-1].plan_date
+    frm, thr = records[0].anchor, records[-1].anchor
     ev = evaluate_walkforward(records, frm, thr, min_sample=min_sample,
                               train_months=int(have["evaluation.train_months"]), test_months=int(have["evaluation.test_months"]),
                               step_months=int(have["evaluation.step_months"]), seal=seal)

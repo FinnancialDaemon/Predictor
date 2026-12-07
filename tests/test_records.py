@@ -31,14 +31,14 @@ def test_only_published_closed_filled_outcomes_become_records(world):
     (hub, scr), _ = world
     r = build_records(hub, scr)
     assert [x.thesis_id for x in r.records] == ["t0001", "t0002", "t0004"]
-    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "records": 3}
+    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "anchor_fallback": 3, "records": 3}
 
 
 def test_labels_are_decimal(world):
     (hub, scr), _ = world
     x = build_records(hub, scr).records[0]
     assert x.excess_pct == Decimal("1.25") and isinstance(x.excess_pct, Decimal)
-    assert isinstance(x.realized_return_pct, Decimal) and x.plan_date == date(2026, 1, 5)
+    assert isinstance(x.realized_return_pct, Decimal) and x.anchor == date(2026, 1, 5)
 
 
 def test_features_are_point_in_time(world):
@@ -50,7 +50,7 @@ def test_features_are_point_in_time(world):
     assert recs["t0004"].features["idea_id"] == "i_0000000000000002"       # not the March idea
     for x in recs.values():
         if x.features:
-            assert date.fromisoformat(x.features["as_of"]) <= x.plan_date
+            assert date.fromisoformat(x.features["as_of"]) <= x.anchor
 
 
 def test_seal_keeps_sealed_theses_out(world):
@@ -63,3 +63,38 @@ def test_reads_are_get_only(world):
     (hub, scr), h = world
     build_records(hub, scr)
     assert {q[0] for q in h.requests} == {"GET"}
+
+
+def _one(tmp_path, th, ideas):
+    def tok(n, v):
+        p = tmp_path / n
+        p.write_text(v)
+        p.chmod(0o600)
+        return p
+    h, s = hub_server([th], {th["thesis_id"]: outcome(th["thesis_id"], 1.0)}), screener_server(ideas)
+    try:
+        return build_records(HubClient(h.url, tok("h", HUB_TOKEN), timeout_s=5), ScreenerClient(s.url, tok("s", SCR_TOKEN), timeout_s=5))
+    finally:
+        h.close(), s.close()
+
+
+def test_anchor_is_the_hubs_received_at_when_present(tmp_path):
+    th = {**thesis(1, "AAA", "2026-01-05"), "received_at": "2026-01-08T14:30:00Z"}
+    r = _one(tmp_path, th, [idea(1, "AAA", "2026-01-02"), idea(2, "AAA", "2026-01-07"), idea(3, "AAA", "2026-01-09")])
+    x = r.records[0]
+    assert x.anchor == date(2026, 1, 8) and x.anchor_source == "received_at" and r.counts["anchor_fallback"] == 0
+    assert x.features["idea_id"] == "i_0000000000000002"                    # visible on 01-08, though after the plan date
+
+
+def test_anchor_falls_back_to_plan_date_and_says_so_when_received_at_is_absent(tmp_path):
+    th = thesis(1, "AAA", "2026-01-05")
+    r = _one(tmp_path, th, [idea(1, "AAA", "2026-01-02"), idea(2, "AAA", "2026-01-07")])
+    x = r.records[0]
+    assert x.anchor == date(2026, 1, 5) and x.anchor_source == "plan_date_fallback" and r.counts["anchor_fallback"] == 1
+    assert x.features["idea_id"] == "i_0000000000000001"
+
+
+def test_a_malformed_received_at_is_a_remote_error(tmp_path):
+    from predictor.errors import RemoteMalformed
+    with pytest.raises(RemoteMalformed):
+        _one(tmp_path, {**thesis(1), "received_at": "yesterday"}, [])

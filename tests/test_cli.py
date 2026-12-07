@@ -149,6 +149,60 @@ def test_doctor_database_down_exits_3(h):
     assert h.run("doctor") == 3 and "database" in h.text
 
 
-def test_no_command_can_set_a_setting_yet(h):
-    """predictor.md does not specify a settings command (R13 question): none exists."""
-    assert h.run("config", "set", "min_sample_size", "5") == 2 and h.run("settings", "set", "min_sample_size", "5") == 2
+def test_config_set_unset_show_with_history(h):
+    assert h.run("config", "set", "min_sample_size", "30", "--reason", "owner choice") == 0 and "set: min_sample_size = 30" in h.text
+    assert h.w.store.settings["min_sample_size"] == "30"
+    h.out.clear()
+    assert h.run("config", "set", "min_sample_size", "30") == 0 and "unchanged" in h.text
+    assert h.run("config", "set", "min_sample_size", "40") == 0
+    assert h.run("config", "unset", "min_sample_size", "--reason", "redo") == 0 and "min_sample_size" not in h.w.store.settings
+    h.out.clear()
+    assert h.run("config", "unset", "min_sample_size") == 0 and "already unset" in h.text
+    hist = [(x["old"], x["new"], x["reason"]) for x in h.w.store.history if x["key"] == "min_sample_size"]
+    assert hist == [(None, "30", "owner choice"), ("30", "40", None), ("40", None, "redo")]
+
+
+@pytest.mark.parametrize("key,value", [("min_sample_size", "0"), ("hub.url", "http://example.com"), ("holdout.start", "2026-13-01"),
+                                       ("rate_limit_per_min", "0"), ("lockout_failures", "x"), ("lockout_seconds", "-1"), ("nope", "1")])
+def test_config_refuses_bad_values_and_unknown_keys_and_writes_nothing(h, key, value):
+    h.w.store.settings.clear()
+    assert h.run("config", "set", key, value) == 1 and h.w.store.settings == {} and h.w.store.history == []
+
+
+def test_config_unset_unknown_key(h):
+    assert h.run("config", "unset", "nope") == 1
+
+
+def test_config_show_lists_every_key_unset_by_default_and_notes_token_files(h, tmp_path):
+    h.w.store.settings.clear()
+    assert h.run("config", "show") == 0
+    from predictor import settings
+    for k in settings.KEYS:
+        assert f"{k} " in h.text and h.text.count("unset") == len(settings.KEYS)
+    h.out.clear()
+    h.run("config", "set", "hub.token_file", str(h.w.hub_tok))
+    h.run("config", "show")
+    from fake_remote import HUB_TOKEN
+    assert HUB_TOKEN not in h.text and "mode 600" in h.text
+
+
+def test_the_owner_keys_are_exactly_the_approved_list():
+    from predictor import settings
+    assert set(settings.KEYS) == {"min_sample_size", "hub.url", "hub.token_file", "screener.url", "screener.token_file",
+                                  "evaluation.train_months", "evaluation.test_months", "evaluation.step_months", "holdout.start",
+                                  "holdout.end", "http.timeout_s", "rate_limit_per_min", "lockout_failures", "lockout_seconds"}
+    assert not set(settings.REQUIRED_FOR_TRAIN) & {"rate_limit_per_min", "lockout_failures", "lockout_seconds"}
+
+
+def test_doctor_says_when_rate_limit_and_lockout_are_unset(h):
+    h.w.configure()
+    assert h.run("doctor") == 0
+    assert "rate limit" in h.text and "no rate limit" in h.text and "no lockout" in h.text
+    h.out.clear()
+    for k, v in (("rate_limit_per_min", "60"), ("lockout_failures", "5"), ("lockout_seconds", "300")):
+        h.w.store.settings[k] = v
+    assert h.run("doctor") == 0 and "no rate limit" not in h.text and "no lockout" not in h.text
+    h.out.clear()
+    h.w.store.settings.pop("lockout_seconds")
+    h.run("doctor")
+    assert "no lockout" in h.text and "lockout_seconds" in h.text

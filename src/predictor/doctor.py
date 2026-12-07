@@ -51,6 +51,16 @@ def doctor(instance, store_factory, client_factory, out) -> int:
         say("settings", "warn" if unset else "ok", ("unset: " + ", ".join(unset) + "; train and score refuse until the owner sets them")
             if unset else "every setting train and score need is set")
 
+        if "rate_limit_per_min" in have:
+            say("rate limit", "ok", f"{have['rate_limit_per_min']} requests per minute per token")
+        else:
+            say("rate limit", "warn", "no rate limit: rate_limit_per_min is unset")
+        lk = [k for k in ("lockout_failures", "lockout_seconds") if k not in have]
+        if lk:
+            say("lockout", "warn", "no lockout: " + ", ".join(lk) + (" is" if len(lk) == 1 else " are") + " unset (both are needed)")
+        else:
+            say("lockout", "ok", f"{have['lockout_failures']} failures lock a token and address for {have['lockout_seconds']} s")
+
         bad = []
         for key in settings.FILE_KEYS:
             if key in have:

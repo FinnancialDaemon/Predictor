@@ -8,9 +8,10 @@
     serve                     the REST daemon in the foreground (loopback)
     token|tokens create NAME --ttl 30d [--file PATH] | list | revoke NAME | rotate NAME [--grace 1h] | audit [--failed] [--limit N]
 
-There is NO command that sets an owner setting: the Blueprint does not specify one (R13), so it is a question for the owner and not
-built. Settings live in the database (`settings`, `settings_history`); until the owner decides how they are set, `train` and `score`
-refuse and name what is missing. No command takes a secret as an argument. All output goes through `out`.
+    config set KEY VALUE [--reason TEXT] | unset KEY [--reason TEXT] | show     the owner's settings (approved 2026-12-07)
+
+Settings live in the database (`settings`, `settings_history`); only the approved keys exist, values are validated, nothing has a
+default, and while one is unset `train` and `score` refuse and name it. No command takes a secret as an argument. All output goes through `out`.
 Exit codes: 0 done, 1 refused or failed, 2 usage, 3 database or dependency unavailable or job busy, 4 a setting unset or the
 record below min_sample_size (nothing was done).
 """
@@ -41,6 +42,16 @@ def build_parser() -> argparse.ArgumentParser:
     fs.add_parser("score", help="score published theses with the latest model (refuses below min_sample_size)")
     fs.add_parser("status", help="database, unset settings, latest model, daemon")
     fs.add_parser("doctor", help="read-only checks of the database, token files and both remotes")
+    c = fs.add_parser("config", help="the owner's settings (set, unset, show); history is kept")
+    cs = c.add_subparsers(dest="config_cmd", required=True)
+    cset = cs.add_parser("set")
+    cset.add_argument("key")
+    cset.add_argument("value")
+    cset.add_argument("--reason")
+    cun = cs.add_parser("unset")
+    cun.add_argument("key")
+    cun.add_argument("--reason")
+    cs.add_parser("show")
     fs.add_parser("serve", help="run the REST daemon in the foreground (loopback)")
     t = fs.add_parser("tokens", aliases=["token"], help="API tokens (created only here, at the local CLI)")
     ts = t.add_subparsers(dest="tokens_cmd", required=True)
@@ -111,6 +122,39 @@ def _tokens(args, instance, factory, clock, out) -> int:
     return EXIT_OK
 
 
+def _file_note(value: str) -> str:
+    state = config.secret_file_state(Path(value))
+    return {"ok": "file present, mode 600", "missing": "file missing", "bad_mode": "file mode is not 600 (it will be refused)",
+            "not_file": "not a regular file"}[state]
+
+
+def _config(args, instance, factory, clock, out) -> int:
+    cmd = args.config_cmd
+    store = factory(instance, create=cmd != "show")
+    try:
+        if cmd == "set":
+            value = settings.validate_setting(args.key, args.value)
+            changed = store.get_settings().get(args.key) != value
+            if changed:
+                store.set_setting(args.key, value, args.reason, clock.now())
+            out(f"{'set' if changed else 'unchanged'}: {args.key} = {value}")
+        elif cmd == "unset":
+            if args.key not in settings.KEYS:
+                raise ConfigError(f"unknown key {args.key!r}; keys: {', '.join(settings.KEYS)}")
+            changed = args.key in store.get_settings()
+            if changed:
+                store.unset_setting(args.key, args.reason, clock.now())
+            out(f"{'unset' if changed else 'already unset'}: {args.key}")
+        else:
+            have = store.get_settings()
+            for k in settings.KEYS:
+                v = have.get(k)
+                out(f"{k:24} " + ("unset" if v is None else v + (f"  [{_file_note(v)}]" if k in settings.FILE_KEYS else "")))
+    finally:
+        store.close()
+    return EXIT_OK
+
+
 def _status(instance, factory, out) -> int:
     try:
         store = factory(instance, create=False)
@@ -160,6 +204,8 @@ def _job(name, instance, factory, client_factory, locker, clock, out) -> int:
 def run(args, instance, *, out, clock, factory, client_factory, locker) -> int:
     if args.cmd in ("train", "score"):
         return _job(args.cmd, instance, factory, client_factory or default_clients, locker or default_locker, clock, out)
+    if args.cmd == "config":
+        return _config(args, instance, factory, clock, out)
     if args.cmd == "status":
         return _status(instance, factory, out)
     if args.cmd == "doctor":

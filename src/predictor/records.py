@@ -1,11 +1,12 @@
 """The training record: one row per published thesis whose Registrar-Hub outcome is closed and filled, with the Screener idea
 that was visible on the thesis's plan date (point in time). Read only through the two REST clients (IF-S31, IF-S32).
 
-`plan_date` is the anchor day because the Hub's list route does not serve `received_at` (QUESTION in the report)."""
+The anchor day of a thesis is the Hub's `received_at` (UTC date) from the thesis summary when the Hub serves it; only when the field is
+absent does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from .errors import RemoteMalformed
@@ -18,13 +19,14 @@ from .pit import IdeaSource
 class Record:
     thesis_id: str
     ticker: str
-    plan_date: date
+    anchor: date
     state: str
     excess_pct: Decimal
     realized_return_pct: Decimal | None
     r_multiple: Decimal | None
     outcome_as_of: date | None
     features: dict | None
+    anchor_source: str = "received_at"
 
 
 @dataclass
@@ -40,8 +42,17 @@ def _features(idea: dict | None) -> dict | None:
             "horizon_class": idea.get("horizon_class"), "reference_price": dec(idea.get("reference_price"))}
 
 
+def _anchor(t: dict) -> tuple[date, str]:
+    """(day, source): `received_at` as a UTC date, else the plan date labelled as the fallback."""
+    r = t.get("received_at")
+    if r:
+        dt = datetime.fromisoformat(str(r).replace("Z", "+00:00"))
+        return (dt.astimezone(timezone.utc) if dt.tzinfo else dt).date(), "received_at"
+    return date.fromisoformat(str(t["plan_date"])[:10]), "plan_date_fallback"
+
+
 def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
-    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "records"), 0)
+    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "anchor_fallback", "records"), 0)
     ideas = IdeaSource(list(screener.ideas()), seal=seal)
     out = []
     try:
@@ -50,8 +61,8 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
             if not t.get("published"):
                 counts["unpublished"] += 1
                 continue
-            plan_date = date.fromisoformat(str(t["plan_date"])[:10])
-            if seal is not None and seal.closed and plan_date >= seal.start:
+            anchor, source = _anchor(t)
+            if seal is not None and seal.closed and anchor >= seal.start:
                 counts["sealed"] += 1
                 continue
             o = hub.outcome(t["thesis_id"])
@@ -62,13 +73,14 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
             if o.get("status") != "closed" or excess is None:
                 counts["not_closed"] += 1
                 continue
-            feats = _features(ideas.asof(t["ticker"], plan_date))
+            feats = _features(ideas.asof(t["ticker"], anchor))
             counts["no_feature"] += feats is None
+            counts["anchor_fallback"] += source != "received_at"
             oa = o.get("as_of")
-            out.append(Record(t["thesis_id"], t["ticker"], plan_date, str(t.get("state")), excess, dec(o.get("realized_return_pct")),
-                              dec(o.get("r_multiple")), date.fromisoformat(str(oa)[:10]) if oa else None, feats))
+            out.append(Record(t["thesis_id"], t["ticker"], anchor, str(t.get("state")), excess, dec(o.get("realized_return_pct")),
+                              dec(o.get("r_multiple")), date.fromisoformat(str(oa)[:10]) if oa else None, feats, source))
     except (KeyError, ValueError, TypeError):
         raise RemoteMalformed("a thesis or outcome row does not have the documented shape") from None
-    out.sort(key=lambda r: (r.plan_date, r.thesis_id))
+    out.sort(key=lambda r: (r.anchor, r.thesis_id))
     counts["records"] = len(out)
     return BuildResult(out, counts)
