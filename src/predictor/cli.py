@@ -112,13 +112,21 @@ def _tokens(args, instance, factory, clock, out) -> int:
                 out("this is the only time the token is shown; give it to its holder as a Bearer token")
         elif cmd == "rotate":
             if path:
+                made = []
+
                 def deliver(token):
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        write_token_file(path, token)
+                        write_token_file(path, token)       # exclusive create: it only succeeds for a file this call made
+                        made.append(path)
                     except OSError:
                         raise AuthError(f"cannot write the token file {path}; the token was not rotated") from None
-                svc.rotate(args.name, args.grace, deliver)
+                try:
+                    svc.rotate(args.name, args.grace, deliver)
+                except BaseException:
+                    for f in made:                          # the commit failed after delivery: no file may outlive the old secret
+                        f.unlink(missing_ok=True)
+                    raise
                 out(str(path))
             else:
                 _, token = svc.rotate(args.name, args.grace)

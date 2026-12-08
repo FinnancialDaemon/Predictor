@@ -109,6 +109,8 @@ def write_token_file(path: Path, token: str) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(token + "\n")
+            f.flush()
+            os.fsync(f.fileno())                    # on disk before anything is committed
     except OSError:
         path.unlink(missing_ok=True)                # never leave a half-written token file behind
         raise

@@ -58,7 +58,9 @@ def doctor(instance, store_factory, client_factory, out) -> int:
         else:
             say("rate limit", "warn", "no rate limit: rate_limit_per_min is unset")
         lk = [k for k in ("lockout_failures", "lockout_seconds") if k not in have]
-        if lk:
+        if lk and os.environ.get(PROXY_ENV) == "1":
+            say("lockout", "ok", "unset: the Proxy's per-client limits apply")
+        elif lk:
             say("lockout", "warn", "no lockout: " + ", ".join(lk) + (" is" if len(lk) == 1 else " are") + " unset (both are needed)")
         else:
             if os.environ.get(PROXY_ENV) == "1":
@@ -69,13 +71,25 @@ def doctor(instance, store_factory, client_factory, out) -> int:
 
         try:
             runs = [e["summary"]["counts"] for e in store.evaluations() if e["kind"] == "walkforward" and "counts" in e["summary"]]
-        except Exception:
-            runs = []
-        if runs:
-            n = runs[-1].get("leak_guard", 0)
-            say("leak_guard", "warn" if n else "ok", f"{n} record(s) dropped in the last train: feature day on or after the outcome as_of")
-        else:
-            say("leak_guard", "not checked", "no train has run yet")
+        except Exception as e:                  # not "no train": the check itself failed; only a fixed word or the reason, never driver text
+            runs = None
+            conn = getattr(store, "conn", None)
+            try:
+                if conn is not None and conn.info.transaction_status != 0:
+                    conn.rollback()             # never leave an aborted transaction behind
+            except Exception:
+                pass
+            say("leak_guard", "warn", "cannot read evaluations: " + (e.reason if isinstance(e, DatabaseError) else type(e).__name__))
+        if runs is not None:
+            if not runs:
+                say("leak_guard", "not checked", "no train has run yet")
+            elif "leak_guard" not in runs[-1]:
+                say("leak_guard", "not checked", "the last train ran before the guard existed")
+            else:
+                n, bad_n = runs[-1]["leak_guard"], runs[-1].get("leak_guard_unparsed", 0)
+                extra = f"; {bad_n} could not be checked (leak_guard_unparsed)" if bad_n else ""
+                say("leak_guard", "warn" if (n or bad_n) else "ok",
+                    f"{n} record(s) dropped in the last train: feature day on or after the outcome as_of{extra}")
 
         bad = []
         for key in settings.FILE_KEYS:

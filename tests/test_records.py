@@ -31,7 +31,7 @@ def test_only_published_closed_filled_outcomes_become_records(world):
     (hub, scr), _ = world
     r = build_records(hub, scr)
     assert [x.thesis_id for x in r.records] == ["t0001", "t0002", "t0004"]
-    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "anchor_fallback": 3, "leak_guard": 0, "records": 3}
+    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "anchor_fallback": 3, "leak_guard": 0, "leak_guard_unparsed": 0, "records": 3}
 
 
 def test_labels_are_decimal(world):
@@ -161,3 +161,21 @@ def test_leak_guard_does_not_touch_the_anchor_or_records_without_features(tmp_pa
     th = {**thesis(1, "AAA", "2026-01-05"), "received_at": "2026-01-08T14:30:00Z"}      # anchor stays the received_at session day
     r = _one_out(tmp_path, th, [idea(1, "AAA", "2026-01-07")], "2026-01-20")
     assert r.records[0].anchor == date(2026, 1, 8) and r.counts["leak_guard"] == 0
+
+
+@pytest.mark.parametrize("as_of", [None, "", "garbage", 20260105])
+def test_unparseable_outcome_as_of_with_a_feature_is_dropped_and_counted_not_fatal(tmp_path, as_of):
+    r = _one_out(tmp_path, thesis(1, "AAA", "2026-01-05"), [idea(1, "AAA", "2026-01-02")], as_of)
+    assert r.records == [] and r.counts["leak_guard_unparsed"] == 1 and r.counts["leak_guard"] == 0
+
+
+def test_an_iso_datetime_outcome_as_of_is_read_as_its_day(tmp_path):
+    r = _one_out(tmp_path, thesis(1, "AAA", "2026-01-05"), [idea(1, "AAA", "2026-01-02")], "2026-01-05T21:00:00Z")
+    assert len(r.records) == 1 and r.counts["leak_guard_unparsed"] == 0
+    r = _one_out(tmp_path, thesis(1, "AAA", "2026-01-05"), [idea(1, "AAA", "2026-01-05")], "2026-01-05T21:00:00Z")
+    assert r.records == [] and r.counts["leak_guard"] == 1
+
+
+def test_leak_guard_unparsed_is_zero_in_the_ordinary_counts(world):
+    (hub, scr), _ = world
+    assert build_records(hub, scr).counts["leak_guard_unparsed"] == 0

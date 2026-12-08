@@ -4,7 +4,7 @@ that was visible on the thesis's plan date (point in time). Read only through th
 The anchor day of a thesis is the Hub's `received_at` (the America/New_York session day, as the Hub counts sessions) from the thesis summary when the Hub serves it; only when the field is
 absent (or null) does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`).
 
-Leak guard: a record whose feature day (the idea's `as_of`) is on or after its outcome's `as_of` is dropped and counted as `leak_guard`.
+Leak guard: a record whose feature day (the idea's `as_of`) is on or after its outcome's `as_of` is dropped and counted as `leak_guard`; one whose feature day or outcome `as_of` cannot be read is dropped and counted as `leak_guard_unparsed`.
 The anchor is not changed by it."""
 from __future__ import annotations
 
@@ -49,6 +49,20 @@ def _features(idea: dict | None) -> dict | None:
 SESSION_ZONE = ZoneInfo("America/New_York")
 
 
+def _day(v) -> date | None:
+    """A date, a datetime or an ISO date / datetime string as a day; None for anything else (never raises)."""
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str):
+        try:
+            return date.fromisoformat(v[:10]) if len(v) >= 10 else None
+        except ValueError:
+            return None
+    return None
+
+
 def _anchor(t: dict) -> tuple[date, str]:
     """(day, source): the session day (New York) of `received_at`, else the plan date labelled as the fallback. A `received_at` that
     is present but not an ISO timestamp with an offset is malformed (never silently replaced by the plan date)."""
@@ -64,7 +78,7 @@ def _anchor(t: dict) -> tuple[date, str]:
 
 
 def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
-    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "anchor_fallback", "leak_guard", "records"), 0)
+    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "anchor_fallback", "leak_guard", "leak_guard_unparsed", "records"), 0)
     ideas = IdeaSource(list(screener.ideas()), seal=seal)
     out = []
     try:
@@ -87,14 +101,19 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
                 counts["not_closed"] += 1
                 continue
             oa = o.get("as_of")
-            known = date.fromisoformat(str(oa)[:10]) if oa else None
+            known = _day(oa)
             if seal is not None and seal.closed and known is not None and known >= seal.start:
                 counts["sealed"] += 1               # an outcome first known inside the holdout is holdout information
                 continue
             feats = _features(ideas.asof(t["ticker"], anchor))
-            if feats is not None and known is not None and date.fromisoformat(feats["as_of"]) >= known:
-                counts["leak_guard"] += 1           # the feature day is not before the day the outcome became known: dropped
-                continue
+            if feats is not None:
+                fday = _day(feats["as_of"])
+                if fday is None or known is None:
+                    counts["leak_guard_unparsed"] += 1      # cannot be checked (missing or unparseable day): dropped, not fatal
+                    continue
+                if fday >= known:
+                    counts["leak_guard"] += 1       # the feature day is not before the day the outcome became known: dropped
+                    continue
             counts["no_feature"] += feats is None
             counts["anchor_fallback"] += source != "received_at"
             out.append(Record(t["thesis_id"], t["ticker"], anchor, str(t.get("state")), excess, dec(o.get("realized_return_pct")),

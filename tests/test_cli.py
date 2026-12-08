@@ -243,7 +243,30 @@ def test_doctor_shows_leak_guard_count_from_the_last_train(h):
     h.out.clear()
     h.run("train")
     h.out.clear()
-    assert h.run("doctor") == 0 and "leak_guard" in h.text
+    assert h.run("doctor") == 0 and ": ok" in [l for l in h.out if l.startswith("leak_guard")][0]
+
+
+def test_doctor_leak_guard_levels(h):
+    h.w.configure()
+    ev = lambda counts: h.w.store.add_evaluation({"model_version": "m", "kind": "walkforward", "summary": {"counts": counts}, "created_at": h.w.clock.now()})
+    ev({"records": 3})                                                # a run from before the guard
+    h.run("doctor")
+    line = [l for l in h.out if l.startswith("leak_guard")][0]
+    assert "not checked" in line and ": ok" not in line
+    h.out.clear()
+    ev({"leak_guard": 0})
+    h.run("doctor")
+    assert ": ok" in [l for l in h.out if l.startswith("leak_guard")][0]
+
+
+def test_doctor_leak_guard_database_error_is_a_warn_not_no_train(h):
+    h.w.configure()
+    def boom(model_version=None):
+        raise errors.DatabaseError("database_unavailable")
+    h.w.store.evaluations = boom
+    assert h.run("doctor") == 0
+    line = [l for l in h.out if l.startswith("leak_guard")][0]
+    assert "warn" in line and "database_unavailable" in line and "no train" not in line
 
 
 LOCK = (("rate_limit_per_min", "60"), ("lockout_failures", "5"), ("lockout_seconds", "300"))
@@ -269,10 +292,24 @@ def test_doctor_warns_never_fails_on_lockout_behind_the_proxy(h, monkeypatch):
     assert h.run("doctor") == 0 and "Proxy" not in h.text
 
 
-def test_doctor_no_proxy_warning_when_lockout_is_unset(h, monkeypatch):
+def test_doctor_lockout_unset_behind_the_proxy_is_ok(h, monkeypatch):
     h.w.configure()
     monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")
-    assert h.run("doctor") == 0 and "Proxy" not in h.text
+    for partial in ((), ("lockout_failures",)):               # unset, and half set: both are "no lockout"
+        h.out.clear()
+        h.w.store.settings.pop("lockout_failures", None)
+        for k in partial:
+            h.w.store.settings[k] = "5"
+        assert h.run("doctor") == 0
+        line = [l for l in h.out if l.startswith("lockout")][0]
+        assert ": ok" in line and "per-client limits apply" in line and "warn" not in line
+
+
+def test_doctor_lockout_unset_without_the_proxy_still_warns(h, monkeypatch):
+    h.w.configure()
+    monkeypatch.delenv("FINNDAEMON_PROXY_INSTALLED", raising=False)
+    h.run("doctor")
+    assert "warn" in [l for l in h.out if l.startswith("lockout")][0]
 
 
 def _tok(h, name="a"):
@@ -349,3 +386,28 @@ def test_audit_user_name_must_match_the_user_pattern(h, name):
 def test_audit_user_and_json_go_together(h):
     assert h.run("token", "audit", "--user", "alice") == 1
     assert h.run("token", "audit", "--json") == 1
+
+
+def test_rotate_file_is_removed_when_the_commit_fails_after_delivery(h):
+    _tok(h)
+    row = h.w.store.token_repo.find("a")
+    repo = h.w.store.token_repo
+    orig = repo.atomic
+    from contextlib import contextmanager
+
+    @contextmanager
+    def failing_commit():
+        with orig():
+            yield
+        raise errors.DatabaseError("commit failed")
+    repo.atomic = failing_commit
+    f = h.tmp / "n.token"
+    assert h.run("token", "rotate", "a", "--file", str(f)) == 3
+    assert not f.exists()
+
+
+def test_rotate_file_never_unlinks_a_file_it_did_not_create(h):
+    _tok(h)
+    f = h.tmp / "pre"
+    f.write_text("mine")
+    assert h.run("token", "rotate", "a", "--file", str(f)) == 1 and f.read_text() == "mine"
