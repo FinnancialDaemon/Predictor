@@ -2,7 +2,10 @@
 that was visible on the thesis's plan date (point in time). Read only through the two REST clients (IF-S31, IF-S32).
 
 The anchor day of a thesis is the Hub's `received_at` (the America/New_York session day, as the Hub counts sessions) from the thesis summary when the Hub serves it; only when the field is
-absent (or null) does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`)."""
+absent (or null) does `plan_date` stand in, and the record says so (`anchor_source`, counted as `anchor_fallback`).
+
+Leak guard: a record whose feature day (the idea's `as_of`) is on or after its outcome's `as_of` is dropped and counted as `leak_guard`.
+The anchor is not changed by it."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -61,7 +64,7 @@ def _anchor(t: dict) -> tuple[date, str]:
 
 
 def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
-    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "anchor_fallback", "records"), 0)
+    counts = dict.fromkeys(("theses", "unpublished", "no_outcome", "not_closed", "sealed", "no_feature", "anchor_fallback", "leak_guard", "records"), 0)
     ideas = IdeaSource(list(screener.ideas()), seal=seal)
     out = []
     try:
@@ -89,6 +92,9 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
                 counts["sealed"] += 1               # an outcome first known inside the holdout is holdout information
                 continue
             feats = _features(ideas.asof(t["ticker"], anchor))
+            if feats is not None and known is not None and date.fromisoformat(feats["as_of"]) >= known:
+                counts["leak_guard"] += 1           # the feature day is not before the day the outcome became known: dropped
+                continue
             counts["no_feature"] += feats is None
             counts["anchor_fallback"] += source != "received_at"
             out.append(Record(t["thesis_id"], t["ticker"], anchor, str(t.get("state")), excess, dec(o.get("realized_return_pct")),

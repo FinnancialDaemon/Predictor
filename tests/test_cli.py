@@ -234,3 +234,118 @@ def test_holdout_range_cannot_be_inverted(h):
 def test_setting_one_lockout_key_says_the_lockout_is_still_off(h):
     h.w.store.settings.clear()
     assert h.run("config", "set", "lockout_failures", "3") == 0 and "lockout is inactive until lockout_seconds is set" in h.text
+
+
+def test_doctor_shows_leak_guard_count_from_the_last_train(h):
+    h.w.configure()
+    h.w.store.add_evaluation({"model_version": "m1", "kind": "walkforward", "summary": {"counts": {"leak_guard": 2}}, "created_at": h.w.clock.now()})
+    assert h.run("doctor") == 0 and "leak_guard" in h.text and "2" in [l for l in h.out if "leak_guard" in l][0]
+    h.out.clear()
+    h.run("train")
+    h.out.clear()
+    assert h.run("doctor") == 0 and "leak_guard" in h.text
+
+
+LOCK = (("rate_limit_per_min", "60"), ("lockout_failures", "5"), ("lockout_seconds", "300"))
+
+
+def _lock(h):
+    for k, v in LOCK:
+        h.w.store.settings[k] = v
+
+
+def test_doctor_warns_never_fails_on_lockout_behind_the_proxy(h, monkeypatch):
+    h.w.configure()
+    _lock(h)
+    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")
+    assert h.run("doctor") == 0
+    line = [l for l in h.out if l.startswith("lockout")][0]
+    assert "warn" in line and "Proxy" in line and "FAIL" not in h.text
+    h.out.clear()
+    monkeypatch.delenv("FINNDAEMON_PROXY_INSTALLED")
+    assert h.run("doctor") == 0 and "Proxy" not in h.text
+    h.out.clear()
+    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "0")
+    assert h.run("doctor") == 0 and "Proxy" not in h.text
+
+
+def test_doctor_no_proxy_warning_when_lockout_is_unset(h, monkeypatch):
+    h.w.configure()
+    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")
+    assert h.run("doctor") == 0 and "Proxy" not in h.text
+
+
+def _tok(h, name="a"):
+    assert h.run("token", "create", name, "--ttl", "5d") == 0
+    h.out.clear()
+
+
+def test_rotate_file_writes_only_to_the_file_and_prints_only_the_path(h):
+    _tok(h)
+    f = h.tmp / "sec" / "n.token"
+    assert h.run("token", "rotate", "a", "--grace", "1h", "--file", str(f)) == 0
+    secret = f.read_text().strip()
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600 and secret.startswith("pd_")
+    assert h.text.strip() == str(f) and secret not in h.text and secret.split("_")[2] not in h.text
+
+
+def test_rotate_file_refuses_existing_symlink_empty_and_changes_nothing(h):
+    _tok(h)
+    row = h.w.store.token_repo.find("a")
+    ex = h.tmp / "exists"
+    ex.write_text("x")
+    link = h.tmp / "link"
+    link.symlink_to(h.tmp / "elsewhere")
+    for bad in (str(ex), str(link), ""):
+        assert h.run("token", "rotate", "a", "--file", bad) == 1
+    assert ex.read_text() == "x" and not (h.tmp / "elsewhere").exists()
+    assert h.w.store.token_repo.find("a") == row and not any(a[1] == "rotate" for a in h.w.store.token_repo.audit)
+
+
+def test_rotate_file_failed_write_commits_nothing(h):
+    _tok(h)
+    row = h.w.store.token_repo.find("a")
+    blocker = h.tmp / "blocker"
+    blocker.write_text("x")
+    assert h.run("token", "rotate", "a", "--grace", "1h", "--file", str(blocker / "n.token")) == 1
+    assert h.w.store.token_repo.find("a") == row and not any(a[1] == "rotate" for a in h.w.store.token_repo.audit)
+
+
+def test_rotate_grace_over_one_day_with_file_writes_no_file(h):
+    _tok(h)
+    f = h.tmp / "n.token"
+    assert h.run("token", "rotate", "a", "--grace", "2d", "--file", str(f)) == 1 and not f.exists()
+
+
+def test_create_refuses_an_empty_file_path(h):
+    assert h.run("token", "create", "a", "--ttl", "5d", "--file", "") == 1 and "pd_" not in h.text
+
+
+def test_audit_user_json_lists_that_users_tokens_without_secrets(h):
+    import json
+    assert h.run("token", "create", "alice.predictor", "--ttl", "5d") == 0
+    token = h.out[0]
+    assert h.run("token", "create", "bob.predictor", "--ttl", "5d") == 0
+    tid = token.split("_")[1]
+    svc = cli.TokenService(h.w.store.token_repo, h.w.clock)
+    svc.audit_call(tid, "GET /v1/scores", 200)
+    svc.audit_call(tid, "GET /v1/scores", 200)
+    h.out.clear()
+    assert h.run("token", "audit", "--user", "alice", "--json") == 0
+    data = json.loads(h.text)
+    assert [d["name"] for d in data] == ["alice.predictor"]
+    d = data[0]
+    assert d["status"] == "active" and d["calls"] == 2 and d["last_used"] and d["expires_at"]
+    assert token not in h.text and token.split("_")[2] not in h.text and "sha" not in h.text
+    h.out.clear()
+    assert h.run("token", "audit", "--user", "carol", "--json") == 0 and json.loads(h.text) == []
+
+
+@pytest.mark.parametrize("name", ["Alice", "1a", "a.b", "", "a" * 25, "a b"])
+def test_audit_user_name_must_match_the_user_pattern(h, name):
+    assert h.run("token", "audit", "--user", name, "--json") == 1
+
+
+def test_audit_user_and_json_go_together(h):
+    assert h.run("token", "audit", "--user", "alice") == 1
+    assert h.run("token", "audit", "--json") == 1

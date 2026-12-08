@@ -31,7 +31,7 @@ def test_only_published_closed_filled_outcomes_become_records(world):
     (hub, scr), _ = world
     r = build_records(hub, scr)
     assert [x.thesis_id for x in r.records] == ["t0001", "t0002", "t0004"]
-    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "anchor_fallback": 3, "records": 3}
+    assert r.counts == {"theses": 6, "unpublished": 1, "no_outcome": 1, "not_closed": 1, "sealed": 0, "no_feature": 1, "anchor_fallback": 3, "leak_guard": 0, "records": 3}
 
 
 def test_labels_are_decimal(world):
@@ -144,3 +144,20 @@ def test_seal_keeps_out_a_record_whose_outcome_became_known_inside_the_holdout(t
     th = {**thesis(1, "AAA", "2026-05-20"), "received_at": "2026-05-25T12:00:00Z"}
     assert _one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-06-20", SEAL).counts["sealed"] == 1
     assert len(_one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-05-30", SEAL).records) == 1
+
+
+@pytest.mark.parametrize("feature_day, as_of, kept", [("2026-01-05", "2026-01-05", False),    # feature day == outcome as_of: dropped
+                                                      ("2026-01-05", "2026-01-04", False),    # feature day after as_of: dropped
+                                                      ("2026-01-02", "2026-01-05", True)])    # feature day before as_of: kept
+def test_leak_guard_drops_a_record_whose_feature_day_is_not_before_the_outcome_as_of(tmp_path, feature_day, as_of, kept):
+    r = _one_out(tmp_path, thesis(1, "AAA", "2026-01-05"), [idea(1, "AAA", feature_day)], as_of)
+    assert len(r.records) == (1 if kept else 0)
+    assert r.counts["leak_guard"] == (0 if kept else 1) and r.counts["records"] == (1 if kept else 0)
+
+
+def test_leak_guard_does_not_touch_the_anchor_or_records_without_features(tmp_path):
+    r = _one_out(tmp_path, thesis(1, "AAA", "2026-01-05"), [], "2026-01-01")          # no feature: nothing to compare
+    assert len(r.records) == 1 and r.counts["leak_guard"] == 0 and r.counts["no_feature"] == 1
+    th = {**thesis(1, "AAA", "2026-01-05"), "received_at": "2026-01-08T14:30:00Z"}      # anchor stays the received_at session day
+    r = _one_out(tmp_path, th, [idea(1, "AAA", "2026-01-07")], "2026-01-20")
+    assert r.records[0].anchor == date(2026, 1, 8) and r.counts["leak_guard"] == 0

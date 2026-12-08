@@ -1,6 +1,6 @@
 """In-memory store and token repo for offline tests: the same contract as predictor.store.PgStore and auth.PgTokenRepo
 (tests/test_store.py runs one contract over both)."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 
 
@@ -8,7 +8,22 @@ class MemTokenRepo:
     def __init__(self):
         self.rows, self.audit, self.audit_at = {}, [], []
 
-    def atomic(self): return nullcontext()
+    @contextmanager
+    def atomic(self):
+        snap = (dict(self.rows), list(self.audit), list(self.audit_at))
+        try:
+            yield
+        except BaseException:
+            self.rows, self.audit, self.audit_at = snap
+            raise
+
+    def call_stats(self):
+        out = {}
+        for at, (tid, action, *_rest) in zip(self.audit_at, self.audit):
+            if action == "call" and tid:
+                n, last = out.get(tid, (0, None))
+                out[tid] = (n + 1, at if last is None or at > last else last)
+        return out
     def get(self, i): return self.rows.get(i)
     def find(self, s): return next((r for r in self.rows.values() if s in (r.id, r.name)), None)
     def name_taken(self, n): return any(r.name == n for r in self.rows.values())

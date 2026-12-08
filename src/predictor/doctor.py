@@ -7,11 +7,13 @@ otherwise 1 when a check failed.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from . import config, schema, settings
 from .errors import (EXIT_FAILED, EXIT_OK, EXIT_UNAVAILABLE, DatabaseError, RemoteConfigError, RemoteError)
 
+PROXY_ENV = "FINNDAEMON_PROXY_INSTALLED"      # InfraSetup sets it to 1 when the Proxy is installed (the Predictor imports no component)
 STATE_WORD = {"missing": "missing", "bad_mode": "mode is not 600", "not_file": "not a regular file"}
 
 
@@ -59,7 +61,21 @@ def doctor(instance, store_factory, client_factory, out) -> int:
         if lk:
             say("lockout", "warn", "no lockout: " + ", ".join(lk) + (" is" if len(lk) == 1 else " are") + " unset (both are needed)")
         else:
-            say("lockout", "ok", f"{have['lockout_failures']} failures lock an address for {have['lockout_seconds']} s")
+            if os.environ.get(PROXY_ENV) == "1":
+                say("lockout", "warn", f"set while the Proxy is installed: the lockout is per address and a locked address blocks every token "
+                                       f"from it, so behind the Proxy leave it unset and use the Proxy's per-client limits ({PROXY_ENV}=1)")
+            else:
+                say("lockout", "ok", f"{have['lockout_failures']} failures lock an address for {have['lockout_seconds']} s")
+
+        try:
+            runs = [e["summary"]["counts"] for e in store.evaluations() if e["kind"] == "walkforward" and "counts" in e["summary"]]
+        except Exception:
+            runs = []
+        if runs:
+            n = runs[-1].get("leak_guard", 0)
+            say("leak_guard", "warn" if n else "ok", f"{n} record(s) dropped in the last train: feature day on or after the outcome as_of")
+        else:
+            say("leak_guard", "not checked", "no train has run yet")
 
         bad = []
         for key in settings.FILE_KEYS:

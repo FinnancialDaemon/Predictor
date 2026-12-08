@@ -26,6 +26,7 @@ DAY = timedelta(days=1)
 MAX_TTL = 90 * DAY                                  # RULES E1: at most 90 days; `--ttl` is required, there is no default
 MAX_GRACE = DAY                                    # rotation grace: at most one day (same in all three sibling stores)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}\Z")
+USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")      # the user-name pattern shared by all services
 ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
 TTL_RE = re.compile(r"^([0-9]+)([dhm])\Z")
@@ -61,6 +62,7 @@ class TokenRepo(Protocol):
     def add_audit(self, at: datetime, token_id: str | None, action: str, endpoint: str | None, status: int | None) -> None: ...
     def set_rotated(self, token_id: str, secret_sha256: str, prev_sha256: str | None, prev_valid_until: datetime | None,
                     expires_at: datetime) -> None: ...
+    def call_stats(self) -> dict: ...                              # token_id -> (number of `call` rows, latest call time)
     def audit_rows(self, failed_only: bool, limit: int | None) -> list: ...      # (at, token_id, action, endpoint, status), oldest first
 
 
@@ -104,8 +106,12 @@ def parse_token(token):
 def write_token_file(path: Path, token: str) -> None:
     """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(token + "\n")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+    except OSError:
+        path.unlink(missing_ok=True)                # never leave a half-written token file behind
+        raise
 
 
 class TokenService:
@@ -175,9 +181,10 @@ class TokenService:
     def list(self) -> list[TokenRow]:
         return self.repo.list()
 
-    def rotate(self, selector: str, grace=None) -> tuple[str, str]:
+    def rotate(self, selector: str, grace=None, deliver=None) -> tuple[str, str]:
         """(id, new token string): a new secret for the same id, scopes and lifetime (expiry restarts from now). The old secret
-        stays valid for `grace` (none by default, at most one day). The string is shown once and never stored."""
+        stays valid for `grace` (none by default, at most one day). The string is shown once and never stored. `deliver(token)` runs
+        inside the transaction, after the writes: when it raises, nothing is committed."""
         row = self.repo.find(selector)
         if row is None:
             raise AuthError("no such token")
@@ -192,11 +199,28 @@ class TokenService:
             self.repo.set_rotated(row.id, _sha(secret), row.secret_sha256 if g > timedelta(0) else None,
                                   now + g if g > timedelta(0) else None, now + (row.expires_at - row.created_at))
             self.repo.add_audit(now, row.id, "rotate", None, None)
-        return row.id, f"{PREFIX}_{row.id}_{secret}"
+            token = f"{PREFIX}_{row.id}_{secret}"
+            if deliver is not None:
+                deliver(token)
+        return row.id, token
 
     def audit(self, failed_only: bool = False, limit: int | None = None) -> list:
         """Audit rows (at, token_id, action, endpoint, status), oldest first. `failed_only`: refusals and statuses of 400 or more."""
         return self.repo.audit_rows(failed_only, limit)
+
+    def user_tokens(self, user: str) -> list[dict]:
+        """The tokens of one user (names `<user>.<service>`) as plain dicts: name, status, expires_at, calls, last_used (or None).
+        Never an id, secret or hash."""
+        if not isinstance(user, str) or not USER_RE.match(user):
+            raise AuthError("bad user name: use [a-z][a-z0-9_-]{0,23}")
+        now, stats = self._now(), self.repo.call_stats()
+        out = []
+        for t in self.repo.list():
+            if t.name.startswith(user + "."):
+                n, last = stats.get(t.id, (0, None))
+                out.append({"name": t.name, "status": t.status(now), "expires_at": f"{t.expires_at.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}",
+                            "calls": n, "last_used": f"{last.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}" if last else None})
+        return out
 
     def revoke(self, selector: str) -> str:
         row = self.repo.find(selector)
@@ -260,6 +284,11 @@ class PgTokenRepo:
         rows = self.conn.execute(f"SELECT at, token_id, action, endpoint, status FROM (SELECT * FROM token_audit {where} "
                                  "ORDER BY id DESC LIMIT %s) t ORDER BY id", (limit,)).fetchall()
         return rows
+
+    def call_stats(self):
+        rows = self.conn.execute("SELECT token_id, count(*), max(at) FROM token_audit WHERE action = 'call' AND token_id IS NOT NULL "
+                                 "GROUP BY token_id").fetchall()
+        return {r[0]: (r[1], r[2]) for r in rows}
 
     def add_audit(self, at, token_id, action, endpoint, status):
         self.conn.execute("INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (%s,%s,%s,%s,%s)",

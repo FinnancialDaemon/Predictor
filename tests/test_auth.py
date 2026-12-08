@@ -169,3 +169,31 @@ def test_only_scope_read_exists(env):
     svc, *_ = env
     with pytest.raises(AuthError, match="scope not allowed"):
         svc.create("a", "read,request", "1d")
+
+
+def test_user_tokens_lists_status_calls_last_use_and_no_secret(env):
+    svc, clock, repo, conn = env
+    tid, token = svc.create("alice.predictor", "read", "30d")
+    svc.create("bob.predictor", "read", "30d")
+    svc.audit_call(tid, "GET /v1/scores", 200)
+    clock.advance(timedelta(hours=1)) if hasattr(clock, "advance") else None
+    svc.audit_call(tid, "GET /v1/scores", 200)
+    rows = svc.user_tokens("alice")
+    assert [r["name"] for r in rows] == ["alice.predictor"] and rows[0]["calls"] == 2 and rows[0]["status"] == "active"
+    assert rows[0]["last_used"] and set(rows[0]) == {"name", "status", "expires_at", "calls", "last_used"}
+    assert token.split("_")[2] not in str(rows)
+    assert svc.user_tokens("carol") == []
+    with pytest.raises(AuthError):
+        svc.user_tokens("Alice")
+
+
+def test_rotate_deliver_failure_commits_nothing(env):
+    svc, clock, repo, conn = env
+    svc.create("a", "read", "30d")
+    before = svc.repo.find("a")
+
+    def boom(token):
+        raise AuthError("no write")
+    with pytest.raises(AuthError):
+        svc.rotate("a", "1h", boom)
+    assert svc.repo.find("a") == before

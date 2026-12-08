@@ -18,6 +18,7 @@ record below min_sample_size (nothing was done).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from contextlib import nullcontext
@@ -64,9 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
     tr = ts.add_parser("rotate", help="new secret for a token (shown once); the old one lives on for --grace (at most 1d)")
     tr.add_argument("name")
     tr.add_argument("--grace", help="for example 1h (default none, maximum 1d)")
+    tr.add_argument("--file", help="write the new token to this new file (mode 600) instead of printing it; prints only the path")
     ta = ts.add_parser("audit", help="token audit rows: endpoint templates and statuses, never a secret")
     ta.add_argument("--failed", action="store_true", help="refusals only")
     ta.add_argument("--limit", type=int, help="the newest N rows")
+    ta.add_argument("--user", help="with --json: that user's tokens (names NAME.<service>): status, expiry, calls, last use")
+    ta.add_argument("--json", action="store_true", help="with --user: print a JSON list, never a secret or hash")
     return p
 
 
@@ -82,9 +86,13 @@ def default_locker(instance, kind):
 def _tokens(args, instance, factory, clock, out) -> int:
     cmd = args.tokens_cmd
     path = None
-    if cmd == "create" and args.file:
+    if cmd == "audit" and bool(args.user is not None) != bool(args.json):
+        raise AuthError("--user and --json go together")
+    if cmd in ("create", "rotate") and args.file is not None:
+        if not args.file.strip():
+            raise AuthError("--file needs a path")
         path = Path(args.file).expanduser()
-        if os.path.lexists(path):
+        if os.path.lexists(path):               # also true for any symlink, dangling or not
             raise AuthError(f"{path} already exists; remove it first")
     store = factory(instance, create=(cmd != "list"))
     try:
@@ -103,12 +111,25 @@ def _tokens(args, instance, factory, clock, out) -> int:
                 out(token)
                 out("this is the only time the token is shown; give it to its holder as a Bearer token")
         elif cmd == "rotate":
-            _, token = svc.rotate(args.name, args.grace)
-            out(token)
-            out("this is the only time the token is shown; redirect it to the holder's file (the old secret ends after the grace)")
+            if path:
+                def deliver(token):
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        write_token_file(path, token)
+                    except OSError:
+                        raise AuthError(f"cannot write the token file {path}; the token was not rotated") from None
+                svc.rotate(args.name, args.grace, deliver)
+                out(str(path))
+            else:
+                _, token = svc.rotate(args.name, args.grace)
+                out(token)
+                out("this is the only time the token is shown; redirect it to the holder's file (the old secret ends after the grace)")
         elif cmd == "audit":
             if args.limit is not None and args.limit < 1:
                 raise AuthError("--limit must be 1 or more")
+            if args.user is not None:
+                out(json.dumps(svc.user_tokens(args.user), indent=2))
+                return EXIT_OK
             for at, tid, action, endpoint, status in svc.audit(args.failed, args.limit):
                 out(f"{at:%Y-%m-%dT%H:%M:%SZ} {tid or '-':16} {action:14} {endpoint or '-'} {status if status is not None else '-'}")
         elif cmd == "list":
