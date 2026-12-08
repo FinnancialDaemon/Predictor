@@ -25,7 +25,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from . import config, daemon, dbconfig, doctor, jobs, pgdb, settings
-from .auth import AuthError, PgTokenRepo, TokenService, write_token_file
+from .auth import AuthError, PgTokenRepo, TokenService, checked_token_path, make_private_parents, write_token_file
 from .clients import HubClient, ScreenerClient
 from .clock import SystemClock
 from .errors import (EXIT_FAILED, EXIT_NO_POLICY, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE, BelowMinimum, ConfigError, DatabaseError,
@@ -91,9 +91,7 @@ def _tokens(args, instance, factory, clock, out) -> int:
     if cmd in ("create", "rotate") and args.file is not None:
         if not args.file.strip():
             raise AuthError("--file needs a path")
-        path = Path(args.file).expanduser()
-        if os.path.lexists(path):               # also true for any symlink, dangling or not
-            raise AuthError(f"{path} already exists; remove it first")
+        path = checked_token_path(args.file)
     store = factory(instance, create=(cmd != "list"))
     try:
         svc = TokenService(store.token_repo, clock)
@@ -101,7 +99,7 @@ def _tokens(args, instance, factory, clock, out) -> int:
             token_id, token = svc.create(args.name, "read", args.ttl)
             if path:
                 try:
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    make_private_parents(path)
                     write_token_file(path, token)
                 except OSError:
                     svc.revoke(token_id)            # a token nobody holds must not stay active
@@ -116,7 +114,7 @@ def _tokens(args, instance, factory, clock, out) -> int:
 
                 def deliver(token):
                     try:
-                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        make_private_parents(path)
                         write_token_file(path, token)       # exclusive create: it only succeeds for a file this call made
                         made.append(path)
                     except OSError:

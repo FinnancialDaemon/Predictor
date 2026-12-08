@@ -411,3 +411,32 @@ def test_rotate_file_never_unlinks_a_file_it_did_not_create(h):
     f = h.tmp / "pre"
     f.write_text("mine")
     assert h.run("token", "rotate", "a", "--file", str(f)) == 1 and f.read_text() == "mine"
+
+
+@pytest.mark.parametrize("cmd", ["create", "rotate"])
+def test_token_file_refuses_dotdot_and_symlinked_ancestors(h, cmd):
+    if cmd == "rotate":
+        _tok(h)
+    base = [("token", "rotate", "a") if cmd == "rotate" else ("token", "create", "a", "--ttl", "5d")][0]
+    real = h.tmp / "real"
+    real.mkdir()
+    (h.tmp / "lnk").symlink_to(real)
+    (real / "sub").mkdir()
+    for bad in (f"{h.tmp}/lnk/n.token", f"{h.tmp}/lnk/sub/n.token", f"{h.tmp}/real/../n.token", f"{h.tmp}/real/sub/../../n.token"):
+        h.out.clear()
+        assert h.run(*base, "--file", bad) == 1, bad
+    assert list(real.iterdir()) == [real / "sub"] and not (h.tmp / "n.token").exists()
+    if cmd == "rotate":
+        assert not any(a[1] == "rotate" for a in h.w.store.token_repo.audit)
+    else:
+        assert h.w.store.token_repo.list() == []                 # refused before anything was created
+
+
+@pytest.mark.parametrize("cmd", ["create", "rotate"])
+def test_token_file_creates_missing_parents_with_mode_700(h, cmd):
+    if cmd == "rotate":
+        _tok(h)
+    base = ("token", "rotate", "a") if cmd == "rotate" else ("token", "create", "a", "--ttl", "5d")
+    f = h.tmp / "x" / "y" / "n.token"
+    assert h.run(*base, "--file", str(f)) == 0
+    assert stat.S_IMODE((h.tmp / "x").stat().st_mode) == 0o700 and stat.S_IMODE((h.tmp / "x" / "y").stat().st_mode) == 0o700

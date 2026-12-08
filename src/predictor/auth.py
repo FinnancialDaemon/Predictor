@@ -103,6 +103,33 @@ def parse_token(token):
     return parts[1], parts[2]
 
 
+def checked_token_path(text: str) -> Path:
+    """The absolute path for a token file, or AuthError: no `..` component, no symlink among the existing ancestors (nor the
+    path itself), and nothing there yet."""
+    p = Path(text).expanduser()
+    if ".." in p.parts:
+        raise AuthError("the token file path must not contain '..'")
+    p = Path(os.path.abspath(p))
+    for q in reversed(p.parents):
+        if q != q.parent and q.is_symlink():
+            raise AuthError(f"{q} is a symbolic link; give a path without symlinks")
+    if os.path.lexists(p):                      # also true for any symlink, dangling or not
+        raise AuthError(f"{p} already exists; remove it first")
+    return p
+
+
+def make_private_parents(path: Path) -> None:
+    """Create the missing directories above `path`, each with mode 700 (`mkdir(parents=True, mode=)` would not)."""
+    missing = []
+    for q in path.parents:
+        if q.exists():
+            break
+        missing.append(q)
+    for q in reversed(missing):
+        os.mkdir(q, 0o700)
+        os.chmod(q, 0o700)                      # not narrowed by the umask only
+
+
 def write_token_file(path: Path, token: str) -> None:
     """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
