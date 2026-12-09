@@ -284,6 +284,8 @@ def _marker(h):
 
 
 def test_doctor_warns_never_fails_on_lockout_behind_the_proxy(h, monkeypatch):
+    monkeypatch.delenv("FINNDAEMON_HOME", raising=False)
+    monkeypatch.delenv("FINDAEMON_HOME", raising=False)
     h.w.configure()
     _lock(h)
     _marker(h)
@@ -301,15 +303,35 @@ def test_doctor_warns_never_fails_on_lockout_behind_the_proxy(h, monkeypatch):
 def test_doctor_marker_under_finndaemon_home(h, monkeypatch, tmp_path):
     h.w.configure()
     _lock(h)
-    base = tmp_path / "base"
-    (base / "etc").mkdir(parents=True)
-    (base / "etc" / "proxy.installed").write_text("")
-    monkeypatch.setenv("FINNDAEMON_HOME", str(base))
+    prefix = tmp_path / "prefix"                              # real install: FINNDAEMON_HOME=<prefix>/var, marker in <prefix>/etc
+    (prefix / "etc").mkdir(parents=True)
+    (prefix / "var" / "etc").mkdir(parents=True)
+    (prefix / "etc" / "proxy.installed").write_text("")
+    monkeypatch.delenv("FINDAEMON_HOME", raising=False)
+    monkeypatch.setenv("FINNDAEMON_HOME", str(prefix / "var"))
+    assert h.run("doctor") == 0
+    assert "warn" in [l for l in h.out if l.startswith("lockout")][0]
+    (prefix / "etc" / "proxy.installed").unlink()
+    (prefix / "var" / "etc" / "proxy.installed").write_text("")   # the old (wrong) spot no longer counts
+    h.out.clear()
+    assert h.run("doctor") == 0 and "Proxy" not in h.text
+
+
+def test_doctor_marker_under_old_findaemon_home(h, monkeypatch, tmp_path):
+    h.w.configure()
+    _lock(h)
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "var").mkdir()
+    (tmp_path / "etc" / "proxy.installed").write_text("")
+    monkeypatch.delenv("FINNDAEMON_HOME", raising=False)
+    monkeypatch.setenv("FINDAEMON_HOME", str(tmp_path / "var"))
     assert h.run("doctor") == 0
     assert "warn" in [l for l in h.out if l.startswith("lockout")][0]
 
 
 def test_doctor_lockout_unset_behind_the_proxy_is_ok(h, monkeypatch):
+    monkeypatch.delenv("FINNDAEMON_HOME", raising=False)
+    monkeypatch.delenv("FINDAEMON_HOME", raising=False)
     h.w.configure()
     _marker(h)
     for partial in ((), ("lockout_failures",)):               # unset, and half set: both are "no lockout"
@@ -323,6 +345,8 @@ def test_doctor_lockout_unset_behind_the_proxy_is_ok(h, monkeypatch):
 
 
 def test_doctor_lockout_unset_without_the_proxy_still_warns(h, monkeypatch):
+    monkeypatch.delenv("FINNDAEMON_HOME", raising=False)
+    monkeypatch.delenv("FINDAEMON_HOME", raising=False)
     h.w.configure()
     h.run("doctor")
     assert "warn" in [l for l in h.out if l.startswith("lockout")][0]

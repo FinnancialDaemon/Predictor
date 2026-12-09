@@ -34,15 +34,15 @@ def predictor_home() -> Path:
     return (Path.home() / ".predictor").absolute()
 
 
-def install_home(home: Path) -> Path:
-    """The install home: $FINNDAEMON_HOME (or the old FINDAEMON_HOME) when set, else the Predictor home itself."""
+def install_prefix(home: Path) -> Path:
+    """The install prefix: the parent of $FINNDAEMON_HOME (or the old FINDAEMON_HOME), which the installer sets to `<prefix>/var`; else the Predictor home itself."""
     base = os.environ.get("FINNDAEMON_HOME") or os.environ.get("FINDAEMON_HOME")
-    return Path(base).expanduser().absolute() if base else home
+    return Path(base).expanduser().absolute().parent if base else home
 
 
 def proxy_installed(instance) -> bool:
-    """True when the installer's marker `<install home>/etc/proxy.installed` exists (only its presence is checked)."""
-    return (install_home(instance.home) / "etc" / "proxy.installed").exists()
+    """True when the installer's marker `<prefix>/etc/proxy.installed` exists (only its presence is checked)."""
+    return (install_prefix(instance.home) / "etc" / "proxy.installed").exists()
 
 
 def secret_file_state(path: Path) -> str:
