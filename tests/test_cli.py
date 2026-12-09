@@ -277,24 +277,41 @@ def _lock(h):
         h.w.store.settings[k] = v
 
 
+def _marker(h):
+    d = h.tmp / "home" / "etc"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "proxy.installed").write_text("")
+
+
 def test_doctor_warns_never_fails_on_lockout_behind_the_proxy(h, monkeypatch):
     h.w.configure()
     _lock(h)
-    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")
+    _marker(h)
     assert h.run("doctor") == 0
     line = [l for l in h.out if l.startswith("lockout")][0]
     assert "warn" in line and "Proxy" in line and "FAIL" not in h.text
     h.out.clear()
-    monkeypatch.delenv("FINNDAEMON_PROXY_INSTALLED")
+    (h.tmp / "home" / "etc" / "proxy.installed").unlink()
     assert h.run("doctor") == 0 and "Proxy" not in h.text
     h.out.clear()
-    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "0")
+    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")      # the old env var is no longer supported
     assert h.run("doctor") == 0 and "Proxy" not in h.text
+
+
+def test_doctor_marker_under_finndaemon_home(h, monkeypatch, tmp_path):
+    h.w.configure()
+    _lock(h)
+    base = tmp_path / "base"
+    (base / "etc").mkdir(parents=True)
+    (base / "etc" / "proxy.installed").write_text("")
+    monkeypatch.setenv("FINNDAEMON_HOME", str(base))
+    assert h.run("doctor") == 0
+    assert "warn" in [l for l in h.out if l.startswith("lockout")][0]
 
 
 def test_doctor_lockout_unset_behind_the_proxy_is_ok(h, monkeypatch):
     h.w.configure()
-    monkeypatch.setenv("FINNDAEMON_PROXY_INSTALLED", "1")
+    _marker(h)
     for partial in ((), ("lockout_failures",)):               # unset, and half set: both are "no lockout"
         h.out.clear()
         h.w.store.settings.pop("lockout_failures", None)
@@ -307,7 +324,6 @@ def test_doctor_lockout_unset_behind_the_proxy_is_ok(h, monkeypatch):
 
 def test_doctor_lockout_unset_without_the_proxy_still_warns(h, monkeypatch):
     h.w.configure()
-    monkeypatch.delenv("FINNDAEMON_PROXY_INSTALLED", raising=False)
     h.run("doctor")
     assert "warn" in [l for l in h.out if l.startswith("lockout")][0]
 

@@ -7,13 +7,11 @@ otherwise 1 when a check failed.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from . import config, schema, settings
 from .errors import (EXIT_FAILED, EXIT_OK, EXIT_UNAVAILABLE, DatabaseError, RemoteConfigError, RemoteError)
 
-PROXY_ENV = "FINNDAEMON_PROXY_INSTALLED"      # InfraSetup sets it to 1 when the Proxy is installed (the Predictor imports no component)
 STATE_WORD = {"missing": "missing", "bad_mode": "mode is not 600", "not_file": "not a regular file"}
 
 
@@ -57,15 +55,16 @@ def doctor(instance, store_factory, client_factory, out) -> int:
             say("rate limit", "ok", f"{have['rate_limit_per_min']} requests per minute per token")
         else:
             say("rate limit", "warn", "no rate limit: rate_limit_per_min is unset")
+        proxy = config.proxy_installed(instance)      # the installer's marker file; the Predictor imports no component
         lk = [k for k in ("lockout_failures", "lockout_seconds") if k not in have]
-        if lk and os.environ.get(PROXY_ENV) == "1":
+        if lk and proxy:
             say("lockout", "ok", "unset: the Proxy's per-client limits apply")
         elif lk:
             say("lockout", "warn", "no lockout: " + ", ".join(lk) + (" is" if len(lk) == 1 else " are") + " unset (both are needed)")
         else:
-            if os.environ.get(PROXY_ENV) == "1":
+            if proxy:
                 say("lockout", "warn", f"set while the Proxy is installed: the lockout is per address and a locked address blocks every token "
-                                       f"from it, so behind the Proxy leave it unset and use the Proxy's per-client limits ({PROXY_ENV}=1)")
+                                       f"from it, so behind the Proxy leave it unset and use the Proxy's per-client limits (etc/proxy.installed exists)")
             else:
                 say("lockout", "ok", f"{have['lockout_failures']} failures lock an address for {have['lockout_seconds']} s")
 

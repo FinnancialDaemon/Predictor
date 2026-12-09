@@ -34,6 +34,17 @@ def predictor_home() -> Path:
     return (Path.home() / ".predictor").absolute()
 
 
+def install_home(home: Path) -> Path:
+    """The install home: $FINNDAEMON_HOME (or the old FINDAEMON_HOME) when set, else the Predictor home itself."""
+    base = os.environ.get("FINNDAEMON_HOME") or os.environ.get("FINDAEMON_HOME")
+    return Path(base).expanduser().absolute() if base else home
+
+
+def proxy_installed(instance) -> bool:
+    """True when the installer's marker `<install home>/etc/proxy.installed` exists (only its presence is checked)."""
+    return (install_home(instance.home) / "etc" / "proxy.installed").exists()
+
+
 def secret_file_state(path: Path) -> str:
     """`ok` (regular file, mode exactly 600), `missing`, `bad_mode` or `not_file`. Never reads the content."""
     try:
