@@ -1,0 +1,10 @@
+[Unit]
+Description=FinnancialDaemon Predictor job `score` schedule (set by you)
+
+[Timer]
+# Supplied by YOU at install time; there is no default and the template is not installed without it (the owner's cadence).
+OnCalendar=@PREDICTOR_SCORE_CALENDAR@
+Persistent=false
+
+[Install]
+WantedBy=timers.target
