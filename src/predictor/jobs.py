@@ -21,7 +21,7 @@ from .errors import BelowMinimum, NoModel, TrainError
 from .holdout import Seal
 from .model import q6
 from .records import build_records
-from .walkforward import make_windows
+from .walkforward import make_windows, open_windows
 
 MODEL_KIND = "base_rate"
 
@@ -50,9 +50,8 @@ def evaluate_walkforward(records: list, start: date, end: date, *, min_sample: i
                          step_months: int, seal: Seal) -> dict:
     """For each window the base rate of the train window predicts the hit rate of the next window (out of sample). Every
     window shows n_train and n_test; a figure whose sample is below `min_sample` is withheld."""
-    if seal.closed:
-        end = min(end, seal.last_open_day())
-    wins = make_windows(start, end, train_months, test_months, step_months)
+    wins = open_windows(make_windows(start, end, train_months, test_months,
+                                     step_months), seal)
     out, oos_n, err_sum = [], 0, Decimal(0)
     for w in wins:
         tr = [r for r in records if w.train_start <= r.anchor <= w.train_end and r.outcome_as_of is not None and r.outcome_as_of <= w.train_end]

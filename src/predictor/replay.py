@@ -46,7 +46,7 @@ class ReplayResult:
 
 def replay(predictor, params: dict, records: list, start: date, end: date, *, seal: Seal | None = None) -> ReplayResult:
     if seal:
-        seal.check(end, "replay window")
+        seal.check_range(start, end, "replay window")
     if start > end:
         raise ValueError("bad window")
     preds, counts = [], {"records": 0, "fired": 0, "abstained": 0}

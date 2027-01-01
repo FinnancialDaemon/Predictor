@@ -89,7 +89,7 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
                 continue
             anchor, source = _anchor(t)
             plan = date.fromisoformat(str(t["plan_date"])[:10])
-            if seal is not None and seal.closed and max(anchor, plan) >= seal.start:
+            if seal is not None and (seal.holds(anchor) or seal.holds(plan)):
                 counts["sealed"] += 1
                 continue
             o = hub.outcome(t["thesis_id"])
@@ -102,8 +102,8 @@ def build_records(hub, screener, *, seal: Seal | None = None) -> BuildResult:
                 continue
             oa = o.get("as_of")
             known = _day(oa)
-            if seal is not None and seal.closed and known is not None and known >= seal.start:
-                counts["sealed"] += 1               # an outcome first known inside the holdout is holdout information
+            if seal is not None and known is not None and seal.overlaps(min(anchor, plan), known):
+                counts["sealed"] += 1               # lived through, or first known inside, the holdout: holdout information
                 continue
             feats = _features(ideas.asof(t["ticker"], anchor))
             if feats is not None:

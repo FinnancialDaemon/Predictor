@@ -19,11 +19,10 @@ def _day(x) -> date:
 class IdeaSource:
     def __init__(self, ideas: list[dict], seal: Seal | None = None):
         self.seal = seal
-        cap = seal.last_open_day() if seal else None
         by: dict[str, list] = {}
         for r in ideas:
             d = _day(r["as_of"])
-            if cap is not None and d > cap:
+            if seal is not None and seal.holds(d):
                 continue
             by.setdefault(r["ticker"], []).append((d, r["idea_id"], r))
         self._by = {t: sorted(v, key=lambda x: (x[0], x[1])) for t, v in by.items()}
@@ -33,9 +32,16 @@ class IdeaSource:
         return [x[2] for v in self._by.values() for x in v]
 
     def asof(self, ticker: str, day) -> dict | None:
-        """The latest idea of `ticker` with as_of <= day, or None."""
+        """The latest idea of `ticker` with as_of <= day, or None. After
+        the holdout an idea from before it is not returned: a newer one
+        may be sealed, so the older one could be stale."""
         day = _day(day)
         if self.seal:
             self.seal.check(day, f"read of {ticker}")
         i = bisect_right(self._keys.get(ticker, []), day)
-        return self._by[ticker][i - 1][2] if i else None
+        if not i:
+            return None
+        found, _, row = self._by[ticker][i - 1]
+        if self.seal and self.seal.overlaps(found, day):
+            return None
+        return row

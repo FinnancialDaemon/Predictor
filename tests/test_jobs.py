@@ -85,6 +85,21 @@ def test_walkforward_never_reads_the_sealed_holdout(w):
     assert w.store.latest_model()["trained_through"] < date(2026, 6, 1)
 
 
+def test_training_resumes_after_the_holdout_ends(w):
+    w.configure(**{"holdout.start": "2026-03-01",
+                   "holdout.end": "2026-04-30", "min_sample_size": "3",
+                   "evaluation.train_months": "2",
+                   "evaluation.test_months": "1",
+                   "evaluation.step_months": "1"})
+    r = run_train(w)
+    assert r.trained_from < date(2026, 3, 1)
+    assert r.trained_through > date(2026, 4, 30)
+    spans = [(x["train_start"], x["test_end"])
+             for x in w.store.evaluations()[0]["summary"]["windows"]]
+    assert spans and any(a > "2026-04-30" for a, _ in spans)
+    assert all(b < "2026-03-01" or a > "2026-04-30" for a, b in spans)
+
+
 def test_evaluation_figures_are_suppressed_below_the_minimum(w):
     w.configure(**{"min_sample_size": "10"})
     run_train(w)

@@ -146,6 +146,18 @@ def test_seal_keeps_out_a_record_whose_outcome_became_known_inside_the_holdout(t
     assert len(_one_out(tmp_path, th, [idea(1, "AAA", "2026-05-01")], "2026-05-30", SEAL).records) == 1
 
 
+@pytest.mark.parametrize("plan, known, kept", [
+    ("2026-05-20", "2026-07-02", False),    # crosses the whole holdout
+    ("2026-06-30", "2026-07-08", False),    # starts on its last day
+    ("2026-07-01", "2026-07-08", True),     # starts the day after it
+    ("2027-05-10", "2027-05-20", True),     # a year later
+])
+def test_the_holdout_ends_at_its_end_date(tmp_path, plan, known, kept):
+    th = {**thesis(1, "AAA", plan), "received_at": plan + "T12:00:00Z"}
+    r = _one_out(tmp_path, th, [], known, SEAL)
+    assert len(r.records) == kept and r.counts["sealed"] == (not kept)
+
+
 @pytest.mark.parametrize("feature_day, as_of, kept", [("2026-01-05", "2026-01-05", False),    # feature day == outcome as_of: dropped
                                                       ("2026-01-05", "2026-01-04", False),    # feature day after as_of: dropped
                                                       ("2026-01-02", "2026-01-05", True)])    # feature day before as_of: kept

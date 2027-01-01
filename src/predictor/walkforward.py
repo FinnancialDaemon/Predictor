@@ -46,6 +46,13 @@ def make_windows(start: date, end: date, train_months: int, test_months: int, st
         k += 1
 
 
+def open_windows(wins: list[Window], seal: Seal | None) -> list[Window]:
+    """The windows that do not touch the sealed holdout."""
+    if seal is None:
+        return wins
+    return [w for w in wins if not seal.overlaps(w.train_start, w.test_end)]
+
+
 @dataclass
 class WalkForwardResult:
     meta: dict
@@ -73,9 +80,8 @@ def walkforward(predictor, grid: list[dict], records: list, start: date, end: da
         raise ValueError(f"objective must be one of {OBJECTIVES}")
     if not grid:
         raise ValueError("the parameter grid is empty")
-    if seal and seal.closed:
-        end = min(end, seal.last_open_day())
-    wins = make_windows(start, end, train_months, test_months, step_months)
+    wins = open_windows(make_windows(start, end, train_months, test_months,
+                                     step_months), seal)
     hashes = [predictor.params_hash(g) for g in grid]
     out, oos = [], []
     for w in wins:

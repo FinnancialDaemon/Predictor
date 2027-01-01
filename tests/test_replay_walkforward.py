@@ -87,6 +87,19 @@ def test_walkforward_requires_a_grid_and_known_objective_and_stays_out_of_the_se
     assert all(w["test_end"] < "2026-08-01" for w in res.windows)
 
 
+def test_walkforward_uses_the_windows_after_the_holdout_too():
+    seal = Seal(date(2026, 4, 1), date(2026, 4, 30))
+    res = walkforward(
+        registry.get("null_random"), [NULL1], records(),
+        date(2026, 1, 1), date(2026, 12, 31), objective="hit_rate",
+        min_sample=1, train_months=2, test_months=1, step_months=1,
+        seal=seal)
+    spans = [(w["train_start"], w["test_end"]) for w in res.windows]
+    assert ("2026-01-01", "2026-03-31") in spans
+    assert ("2026-05-01", "2026-07-31") in spans
+    assert all(b < "2026-04-01" or a > "2026-04-30" for a, b in spans)
+
+
 def test_min_sample_suppresses_a_choice():
     res = walkforward(registry.get("null_random"), [NULL1], records(), date(2026, 1, 1), date(2026, 12, 31), objective="hit_rate",
                       min_sample=10_000, train_months=3, test_months=2, step_months=2)

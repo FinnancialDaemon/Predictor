@@ -11,14 +11,32 @@ def ideas():
         [("AAA", "2026-01-02"), ("AAA", "2026-01-09"), ("BBB", "2026-01-05"), ("AAA", "2026-02-01")])]
 
 
-def test_seal_blocks_reads_inside_and_after():
+def test_seal_blocks_reads_inside_the_window_only():
     s = Seal(date(2026, 3, 1), date(2026, 3, 31))
     s.check(date(2026, 2, 28))
-    for d in (date(2026, 3, 1), date(2026, 4, 1)):
+    s.check(date(2026, 4, 1))
+    for d in (date(2026, 3, 1), date(2026, 3, 15), date(2026, 3, 31)):
+        assert s.holds(d)
         with pytest.raises(HoldoutSealed):
             s.check(d)
-    assert s.last_open_day() == date(2026, 2, 28)
-    assert Seal(date(2026, 3, 1), date(2026, 3, 31), opened=True).last_open_day() is None
+    assert not s.holds(date(2026, 2, 28)) and not s.holds(date(2026, 4, 1))
+
+
+def test_seal_overlap_catches_a_range_that_only_crosses_the_window():
+    s = Seal(date(2026, 3, 1), date(2026, 3, 31))
+    assert s.overlaps(date(2026, 2, 1), date(2026, 3, 1))
+    assert s.overlaps(date(2026, 3, 31), date(2026, 5, 1))
+    assert s.overlaps(date(2026, 2, 1), date(2026, 5, 1))
+    assert not s.overlaps(date(2026, 1, 1), date(2026, 2, 28))
+    assert not s.overlaps(date(2026, 4, 1), date(2026, 5, 1))
+    with pytest.raises(HoldoutSealed):
+        s.check_range(date(2026, 2, 1), date(2026, 5, 1))
+
+
+def test_an_opened_seal_holds_nothing():
+    s = Seal(date(2026, 3, 1), date(2026, 3, 31), opened=True)
+    assert not s.holds(date(2026, 3, 15))
+    assert not s.overlaps(date(2026, 1, 1), date(2026, 12, 31))
 
 
 def test_asof_never_returns_a_later_idea():
@@ -53,4 +71,15 @@ def test_sealed_source_refuses_and_never_holds_sealed_ideas():
     assert src.asof("AAA", date(2026, 1, 7))["idea_id"] == "i0"
     with pytest.raises(HoldoutSealed):
         src.asof("AAA", date(2026, 1, 9))
-    assert all(date.fromisoformat(r["as_of"]) < s.start for r in src._rows())
+    assert not any(s.holds(date.fromisoformat(r["as_of"]))
+                   for r in src._rows())
+
+
+def test_an_idea_from_before_the_window_is_not_reused_after_it():
+    s = Seal(date(2026, 1, 8), date(2026, 1, 31))
+    src = IdeaSource(ideas(), seal=s)
+    assert src.asof("AAA", date(2026, 2, 1))["idea_id"] == "i3"
+    # BBB's only idea is older than the holdout: a newer one could be
+    # sealed, so nothing is trusted
+    assert src.asof("BBB", date(2026, 2, 1)) is None
+    assert src.asof("BBB", date(2026, 1, 7))["idea_id"] == "i2"
